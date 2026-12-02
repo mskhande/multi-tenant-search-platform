@@ -69,9 +69,9 @@ Client → .NET Web API ──(writes)──> SQL Server
 
 ## 7. Plan & Progress
 ### Week 1 — Foundation
-- [ ] Install tools (Docker, .NET 10 SDK, Git, VS Code)
-- [ ] Repo + folder structure + this file committed
-- [ ] docker-compose: SQL Server + Elasticsearch + Kibana running
+- [ Done ] Install tools (Docker, .NET 10 SDK, Git, VS Code)
+- [ Done ] Repo + folder structure + this file committed
+- [ Done ] docker-compose: SQL Server + Elasticsearch + Kibana running
 - [ ] SQL schema (tenants, items, suppliers, categories)
 - [ ] Data generator (start 100k rows → scale to 10M)
 - [ ] Basic search API over Elasticsearch (initial bulk load)
@@ -111,4 +111,5 @@ Client → .NET Web API ──(writes)──> SQL Server
 ## 9. Session Log (newest first)
 | Date | What was done | Next step | Open issues |
 |---|---|---|---|
+| 2026-12-02 | Repo, folders, Docker Compose (SQL Server 2022, ES 9.3.2, Kibana) running and verified | Design SQL schema | none |
 | 2026-11-30 | Project planned, stack decided, context file created | Install tools; start Week 1 | Confirm OS + RAM |
