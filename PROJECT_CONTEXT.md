@@ -15,7 +15,7 @@
 |---|---|
 | Backend | .NET 10, C#, ASP.NET Core Web API |
 | System of record | SQL Server 2022 Developer (Docker) |
-| Search | Elasticsearch 8 + Kibana (free/basic license) |
+| Search | Elasticsearch 9 + Kibana (free/basic license) |
 | Change capture | Debezium (SQL Server CDC connector) |
 | Message queue | Redpanda (Kafka-compatible) |
 | NoSQL (documents) | MongoDB — tenant config + audit log |
