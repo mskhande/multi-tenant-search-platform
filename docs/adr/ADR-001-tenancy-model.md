@@ -1,0 +1,148 @@
+# ADR-001: Tenancy Model
+
+- **Status:** Accepted
+- **Date:** 2026-12-06 (proposed), 2026-12-07 (accepted)
+- **Decider:** Manas Khande
+
+## Context
+
+The platform serves multiple client companies (tenants) from one deployment. One tenant's
+data must never be visible to another, in SQL or in search.
+
+Prior production experience with two models informs this decision: database per client
+(at two companies) and index per client on a shared Elasticsearch cluster, with a
+configuration database mapping each tenant to its connection details.
+
+## Decision
+
+**Rule: never store more than one tenant's data in the same database or index.**
+
+### SQL: database per tenant + configuration database
+
+- One database per tenant (`Tenant_Acme`, `Tenant_Globex`, ...), all with the same schema.
+- A configuration database, **`TenantConfig`**, holds:
+
+```
+Tenant
+  TenantId          INT PK        stable, never reused
+  Name
+  DbServerId        INT FK -> DbServer
+  DatabaseName                    e.g. "Tenant_Acme"
+  SearchClusterId   INT FK -> SearchCluster
+  SearchIndexAlias                tenant's main ES alias, e.g. "acme"
+  Status            TINYINT       Active / Inactive (tenants are deactivated, never deleted)
+
+DbServer
+  DbServerId        INT PK
+  Host                            e.g. sql-shared-01,1433
+  Username                        plain (not a secret)
+  PasswordEncrypted VARBINARY     AES-GCM: [keyVersion][nonce][tag][cipher]
+
+SearchCluster
+  ClusterId         INT PK
+  Endpoint                        e.g. https://es-shared-01:9200
+  Username                        plain (not a secret)
+  PasswordEncrypted VARBINARY     AES-GCM: [keyVersion][nonce][tag][cipher]
+
+UserLogin
+  GlobalUserId      BIGINT PK     TenantId x 10^10 + UserId
+  Email             unique
+  TenantId          INT FK -> Tenant   computed from GlobalUserId (persisted)
+  Status            TINYINT       Active / Inactive
+```
+
+- **Login:** email -> `UserLogin` -> GlobalUserId + TenantId -> tenant DB -> user loaded -> token issued.
+- **Requests:** token carries `tenantId` + `globalUserId` only -> `TenantResolver` checks they
+  match, reads the tenant (cached) -> API builds the connection from `DbServer` +
+  `DatabaseName` and connects.
+- All reads of `TenantConfig` go through `TenantResolver` only.
+- Search connection details live in `SearchCluster`; many tenants share a cluster. A heavy
+  tenant moves to a dedicated cluster by changing `SearchClusterId` (config only, no code).
+  The same applies to SQL via `DbServerId`.
+- Per-tenant search tuning, if built, gets its own table joined on `TenantId`.
+
+### User identity: GlobalUserId
+
+- Each tenant DB creates its own `UserId` (from a SEQUENCE).
+- Platform-wide id: `GlobalUserId = TenantId x 10,000,000,000 + UserId` (BIGINT).
+  Limits: UserId < 10^10 (CHECK constraint); TenantId <= 922,337,202.
+- Stored in both `UserLogin` and the tenant's `User` table, set once and never updated,
+  so support can match logs, cache and DB rows with a plain query.
+- Built and split only by one helper (`UserKey`) in `/Core`.
+- **Creation order:** email free in `UserLogin`? -> next UserId -> insert `User` (Pending)
+  in tenant DB -> insert `UserLogin` -> set `User` to Active.
+  A failure leaves the user Pending (cannot log in); retry or cleanup job resolves it.
+
+### Credentials (SQL servers and search clusters)
+
+- Same pattern for `DbServer` and `SearchCluster`: plain username, AES-GCM encrypted
+  password, one common key.
+- One credential per SQL server / ES cluster, shared by the tenants on it.
+- A key-version byte at the start of each encrypted value allows the key to be changed later.
+- Rotation: update the row -> clear cache -> rebuild that server's / cluster's client.
+  No restart.
+- Ops console tool (not an API endpoint): set / get / decrypt a password.
+  Every reveal is logged to the MongoDB audit log.
+- Bootstrap secrets (only these two live outside the DB, in `.env`, gitignored):
+  `ENCRYPTION_KEY` and the `TenantConfig` connection string. `appsettings.json` holds
+  placeholders only; environment variables override them.
+
+### Elasticsearch: index per tenant
+
+- One index per tenant holding **all document types** (merged mapping, see ADR-002).
+- Versioned index behind an alias; filtered aliases per document type on `docTypeId`:
+
+```
+acme_v1 (index)            -> alias: acme
+  acme_requisitions        -> docTypeId = 1
+  acme_purchaseorders      -> docTypeId = 2
+  acme_goodsreceipts       -> docTypeId = 3
+  acme_invoices            -> docTypeId = 4
+  acme_contracts           -> docTypeId = 5
+```
+
+- Index count = tenant count, not tenants x document types.
+
+## Options Considered
+
+| Option | SQL | Elasticsearch | Verdict |
+|---|---|---|---|
+| Shared everything | One DB, `TenantId` on every table + RLS | One index, `tenant_id` field | Rejected: one missed filter leaks data |
+| Shared index per entity | DB per tenant | `items` index, filtered alias per tenant | Rejected: tenants share an index |
+| Index per tenant per entity | DB per tenant | `acme_items`, `acme_suppliers`, ... | Rejected: index count grows as tenants x entities |
+| **Index per tenant, merged mapping** | **DB per tenant** | **One index per tenant, `docTypeId` field** | **Chosen** |
+
+## Consequences
+
+**Positive**
+- Physical isolation per tenant in both SQL and search.
+- No `TenantId` column or row-level security needed inside tenant databases.
+- One reindex / alias swap per tenant covers all document types.
+- A heavy tenant can move to a dedicated SQL server or ES cluster by configuration only.
+
+**Negative / work this creates**
+- **Routing becomes the security boundary.** Resolving the wrong tenant means connecting to
+  the wrong database or index. Leak tests target `TenantResolver` and the query builder.
+- **Schema changes** must reach every tenant DB -> a migration runner is needed.
+- **Onboarding** needs a provisioning step: create DB, apply schema, enable CDC, create
+  index and aliases, register in `TenantConfig`.
+- **CDC:** Debezium watches multiple databases; CDC is enabled per tenant DB.
+- **User creation spans two databases** (no shared transaction) -> Pending status plus
+  retry / cleanup handles partial failures.
+- **Accepted trade-off:** tenants on a server / cluster share one credential. Isolation
+  relies on `TenantResolver`, alias-only access and leak tests, not on database or ES
+  permissions.
+
+## Safeguards
+- The application never queries a raw index name, only aliases supplied by `TenantResolver`.
+- A request without a resolved tenant is rejected. No default tenant, no generic token.
+- Automated leak tests attempt cross-tenant access and must always fail.
+- Every request checks that the token's `tenantId` equals `GlobalUserId / 10^10`;
+  a mismatch is rejected and logged.
+- `UserLogin` holds only routing columns (no names or personal data beyond email);
+  only `TenantResolver` and auth code read it.
+
+## Out of Scope
+- One user belonging to multiple tenants.
+- Per-tenant ES API keys scoped to the tenant's indices (could be created automatically
+  during onboarding).
