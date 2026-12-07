@@ -141,6 +141,8 @@ acme_v1 (index)            -> alias: acme
   a mismatch is rejected and logged.
 - `UserLogin` holds only routing columns (no names or personal data beyond email);
   only `TenantResolver` and auth code read it.
+- The tenant is always taken from the caller's token, never from the request body.
+  Only the provisioning tool sets a TenantId explicitly (first admin of a new tenant).
 
 ## Out of Scope
 - One user belonging to multiple tenants.
