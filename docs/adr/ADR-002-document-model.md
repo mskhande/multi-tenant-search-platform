@@ -19,30 +19,41 @@ line data. All five must be searchable together, with access control applied (AD
   `CHAR(3)` in SQL, `keyword` in ES. They are fixed, global and already act as IDs.
 - Money `DECIMAL(19,4)`, quantities `DECIMAL(18,4)`, dates `DATETIME2` (UTC).
 - Enum-like values (status, type) stored as `TINYINT` with fixed values, named in a master table.
+- Pure on/off flags are `IsActive BIT`; values with a lifecycle (more than two states, or
+  likely to gain states) are `Status TINYINT`.
 - IDs never change once assigned; display names live in master tables and can change freely.
 - User references (`CreatorId`, `StakeholderId`) are the **GlobalUserId** (see ADR-001).
+- **No triggers on transactional tables** (they slow every write). Exception: loop prevention
+  on the three tree tables, which are master data changed rarely by admins, where integrity
+  matters more than write speed.
 
 ### Master tables
 
 ```
 DocumentType
   DocTypeId       INT PK     1 Requisition, 2 PurchaseOrder, 3 GoodsReceipt, 4 Invoice, 5 Contract
+  DocTypeKey                 fixed technical key, e.g. 'purchaseOrder'; NEVER updated.
+                             Used for ES field keys and filtered alias names; cached by code.
   DocTypeName                display name only (can be renamed, e.g. "PO")
 
-DocumentStatus
-  DocTypeId       INT FK -> DocumentType
-  StatusId        TINYINT
+Status                       one global, document-type-agnostic list
+  StatusId        TINYINT PK   1 Draft, 2 Submitted, 3 Approved, ...
   Name                       display name only
-  PK (DocTypeId, StatusId)   status values differ per document type
+                             Same meaning = same ID, so "all Approved documents" is one filter.
+
+DocumentType_Status          which statuses each document type allows (configuration data)
+  DocTypeId       INT FK -> DocumentType
+  StatusId        TINYINT FK -> Status
+  PK (DocTypeId, StatusId)   e.g. a PO can be Approved but never Paid
 
 StakeholderType
   StakeholderTypeId TINYINT PK   1 Requester, 2 Approver, 3 Buyer, ...
   Name                           display name only
 
 Supplier
-  SupplierId      INT PK
-  Name                       indexed as supplier.name
-  Status          TINYINT    Active / Inactive
+  SupplierId      INT PK (IDENTITY)
+  Name                       indexed as supplier.name; not unique (e.g. per branch)
+  IsActive        BIT        0 = not usable on new documents
 
 UoM                          unit of measure, defined per tenant
   UoMId           TINYINT PK   1 EA, 2 BOX, 3 L, ...
@@ -50,18 +61,25 @@ UoM                          unit of measure, defined per tenant
   Name
 
 Item
-  ItemId          INT PK
+  ItemId          INT PK (IDENTITY)
   Name
   CategoryId      INT FK -> Category
   UoMId           TINYINT FK -> UoM    default unit
+  IsActive        BIT        0 = discontinued
 
 Category / Organisation / Region      (three separate tables, same shape)
-  NodeId          INT PK
+  CategoryId / OrgId / RegionId   INT PK (IDENTITY)
   ParentId        INT NULL FK -> same table   (NULL = root)
-  Name
-  Status          TINYINT    Active / Inactive
-  ModifiedOn      DATETIME2
+  Name                       unique among siblings
+  IsActive        BIT        0 = not usable on new mappings
+  CreatedOn, ModifiedOn
 ```
+
+**Tree rules** (enforced by the database, tested by `tests/002_tree_checks.sql`):
+- Exactly one root per tree (filtered unique index on `ParentId IS NULL`).
+- A node cannot be its own parent (CHECK).
+- No loops: a trigger on each tree table walks up from the new parent and rejects any
+  change that would put a node under its own descendant.
 
 Lines store `UoMId` (not text). Addresses (`ShipToAddressId`, `BillToAddressId`) are plain
 IDs for now; an Address table is future work.
@@ -77,7 +95,7 @@ Document
   DocumentCode    unique business number, e.g. PO-2026-000845
   DocTypeId       INT FK -> DocumentType
   DocumentName
-  DocumentStatus  TINYINT    -> DocumentStatus (DocTypeId, StatusId)
+  StatusId        TINYINT    FK (DocTypeId, StatusId) -> DocumentType_Status
   CreatorId       BIGINT     GlobalUserId; kept on Document, separate from stakeholders
   Currency        CHAR(3)    ISO 4217
   TotalAmount
@@ -210,8 +228,9 @@ ContractLine --> PurchaseOrderLine <-- RequisitionLine (source)
   Requisition, GoodsReceipt -> PO, Invoice -> PO), filled from both header and line links.
   The referenced document does not store its back-links.
 - Keys (`requisition`, `purchaseOrder`, `goodsReceipt`, `invoice`, `contract`) are fixed
-  technical names tied to `DocTypeId` in one C# enum. Display names live in `DocumentType`
-  and can change without touching the mapping.
+  technical names stored in `DocumentType.DocTypeKey` (never updated). Display names
+  (`DocTypeName`) can change without touching the mapping. Filtered alias names follow the
+  same key: `{tenantAlias}_{docTypeKey}s` (e.g. `acme_purchaseorders`).
 
 **Hierarchy fields**
 - `mapped`: the nodes the document is actually mapped to.
@@ -239,6 +258,9 @@ ContractLine --> PurchaseOrderLine <-- RequisitionLine (source)
 | Hierarchy | Storing descendants | A node near the top of a 65,000+ node tree carries tens of thousands of IDs; every new node forces reindexing |
 | Hierarchy | Single field with negative IDs for ancestors | Correct but implicit; hard to verify and review. Two explicit fields chosen |
 | Hierarchy tables | One table with a tree type column | A foreign key could point to the wrong tree |
+| Statuses | Separate status list per document type | "All Approved documents" would need a different ID per type; facets would not merge |
+| Document type keys | C# enum / separate ES document-type table | Key kept in `DocumentType.DocTypeKey`: visible in SQL, one source; alias names follow a naming rule |
+| Tree loops | Check only in application code | Any direct SQL update could create a loop; a trigger enforces it in the database |
 | IDs | `keyword` | Project convention: all filter IDs are numeric |
 | Stakeholder names | Indexed | Personal data in the index; rename forces reindex |
 | Creator name | Not indexed, looked up per page | Landing pages should need one ES call only |
