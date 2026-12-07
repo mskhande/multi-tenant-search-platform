@@ -149,7 +149,7 @@ Client → .NET Web API ──(writes)──> Tenant DB (one per tenant)
 - [x] VS Code mssql extension connected; `TenantConfig` database created
 - [x] Design: tenancy, document model, access control (ADR-001 to ADR-003)
 - [x] Review ADRs → Accepted → committed to `/docs/adr`
-- [ ] Small fix: ADR-001 TenantId limit 922,337,202 → 922,336 (system-wide, due to stakeholderTypeKey)
+- [x] Small fix: ADR-001 TenantId limit 922,337,202 → 922,336 (system-wide, due to stakeholderTypeKey)
 - [ ] Small fix: `.gitattributes` for line endings (LF/CRLF warning)
 - [ ] Remaining design: ES mapping (field by field), indexer flow, search API shape
 - [ ] SQL scripts: TenantConfig tables (Tenant, DbServer, SearchCluster, UserLogin)
