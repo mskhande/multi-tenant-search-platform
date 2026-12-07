@@ -65,7 +65,7 @@ UserLogin
 
 - Each tenant DB creates its own `UserId` (from a SEQUENCE).
 - Platform-wide id: `GlobalUserId = TenantId x 10,000,000,000 + UserId` (BIGINT).
-  Limits: UserId < 10^10 (CHECK constraint); TenantId <= 922,337,202.
+  Limits: UserId < 10^10 (CHECK constraint); TenantId <= 922,336 (system-wide limit due to stakeholderTypeKey in ADR-002).
 - Stored in both `UserLogin` and the tenant's `User` table, set once and never updated,
   so support can match logs, cache and DB rows with a plain query.
 - Built and split only by one helper (`UserKey`) in `/Core`.
