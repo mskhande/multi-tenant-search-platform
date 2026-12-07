@@ -39,6 +39,22 @@ StakeholderType
   StakeholderTypeId TINYINT PK   1 Requester, 2 Approver, 3 Buyer, ...
   Name                           display name only
 
+Supplier
+  SupplierId      INT PK
+  Name                       indexed as supplier.name
+  Status          TINYINT    Active / Inactive
+
+UoM                          unit of measure, defined per tenant
+  UoMId           TINYINT PK   1 EA, 2 BOX, 3 L, ...
+  Code                       display only (EA, BOX, L)
+  Name
+
+Item
+  ItemId          INT PK
+  Name
+  CategoryId      INT FK -> Category
+  UoMId           TINYINT FK -> UoM    default unit
+
 Category / Organisation / Region      (three separate tables, same shape)
   NodeId          INT PK
   ParentId        INT NULL FK -> same table   (NULL = root)
@@ -46,6 +62,9 @@ Category / Organisation / Region      (three separate tables, same shape)
   Status          TINYINT    Active / Inactive
   ModifiedOn      DATETIME2
 ```
+
+Lines store `UoMId` (not text). Addresses (`ShipToAddressId`, `BillToAddressId`) are plain
+IDs for now; an Address table is future work.
 
 Three separate tree tables (not one table with a tree type) so a foreign key can never point
 to the wrong tree.
