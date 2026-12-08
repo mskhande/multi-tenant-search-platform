@@ -27,7 +27,7 @@ Full scope ~6–8 weeks + ~1 week UI.
 | Load testing | k6 |
 | UI (Phase 3) | Blazor + MudBlazor |
 | Runtime | Docker Compose (local only, no cloud) |
-| SQL tool | VS Code "SQL Server (mssql)" extension (run query: Ctrl+Shift+E) |
+| SQL tool | VS Code "SQL Server (mssql)" extension (run query: Ctrl+Shift+E; pick the database in the status bar) — SSMS also fine |
 
 ## 3. Architecture (target)
 ```
@@ -53,6 +53,10 @@ Client → .NET Web API ──(writes)──> Tenant DB (one per tenant)
   Stored in both `UserLogin` and the tenant `User` table (set once, for support). One `UserKey`
   helper builds/splits it. Every request checks token tenantId = GlobalUserId / 10^10.
 - User creation: email free? → next UserId → insert User (Pending) → insert UserLogin → Active.
+  The tenant always comes from the caller's token, never the request body; only the
+  provisioning (tenant creation) tool sets a TenantId explicitly.
+- Two status levels: `Tenant.Status` and `UserLogin.Status`; if UserLogin or the tenant `User`
+  table says not Active → deny. No status on DbServer / SearchCluster.
 - Credentials: AES-GCM encrypted passwords, one common key, key-version byte. Rotation =
   update row + clear cache + rebuild client (no restart). Ops console tool (set/get/decrypt),
   reveals audited. `.env` holds only 2 bootstrap secrets: `ENCRYPTION_KEY`, TenantConfig connection.
@@ -63,8 +67,11 @@ Client → .NET Web API ──(writes)──> Tenant DB (one per tenant)
   Future: per-tenant scoped ES API keys.
 
 **ADR-002 Document model & search index**
-- Master tables: `DocumentType`, `DocumentStatus` (DocTypeId, StatusId), `StakeholderType`,
-  three tree tables `Category` / `Organisation` / `Region` (NodeId, ParentId, Name, Status).
+- Master tables: `DocumentType` (DocTypeId, **DocTypeKey** fixed technical key, DocTypeName display),
+  global `Status` + `DocumentType_Status` (allowed statuses per type), `StakeholderType`,
+  `Activity`, `UoM`, `Supplier` (IsActive), `Item` (CategoryId, UoMId, IsActive).
+- Three tree tables `Category` / `Organisation` / `Region` (CategoryId/OrgId/RegionId, ParentId,
+  Name unique among siblings, IsActive). DB-enforced: one root, no self-parent, no loops (trigger).
 - Common tables: `Document` (CreatorId = GlobalUserId, RowVersion), `Document_Stakeholder`
   (StakeholderId = GlobalUserId, StakeholderTypeId), `Document_Category/_Organisation/_Region`.
 - 5 document types: header (PK = DocumentId) + lines; Contract also has `ContractClause`.
@@ -77,7 +84,8 @@ Client → .NET Web API ──(writes)──> Tenant DB (one per tenant)
 - `stakeholderTypeKey = stakeholderId × 1000 + stakeholderTypeId` (exact pairing without nested).
   Limits system-wide TenantId to ≤ 922,336.
 - `linkedDocuments: { contract: [4501], requisition: [2101] }`: IDs only, 1 level, stored on the
-  referencing document. Keys are fixed technical names; display names in master tables.
+  referencing document. Keys come from `DocumentType.DocTypeKey`; filtered aliases
+  `{tenantAlias}_{docTypeKey}s` built by naming rule (no extra table).
 - `creatorName` indexed and searchable (landing page = one ES call). Stakeholder names not indexed.
 - No descendants stored.
 
@@ -116,7 +124,10 @@ Client → .NET Web API ──(writes)──> Tenant DB (one per tenant)
   /SecurityTests    Leak tests, touch-rule test
 /load-tests         k6 scripts
 /docker             docker-compose.yml, init scripts
-/sql                Schema scripts (TenantConfig, tenant template, reference data)
+/sql
+  /tenantconfig     001_tables.sql + tests/001_safeguards.sql
+  /tenant-template  001..005 schema scripts shared by all tenants (+ tests/)
+  /tenants/acme     000_create_database.sql (+ Acme-only data later)
 /docs
   /adr              ADR-001 ... ADR-00N (file names: ADR-00N-short-name.md)
 ```
@@ -128,6 +139,12 @@ Client → .NET Web API ──(writes)──> Tenant DB (one per tenant)
 - User references everywhere use **GlobalUserId**.
 - Enum-like values (status, type, role) stored as TINYINT with a master table for names.
   IDs never change; display names can.
+- Pure on/off → `IsActive BIT`; lifecycle (or likely to gain states) → `Status TINYINT`.
+- `CreatedOn` / `ModifiedOn` NOT NULL, default `SYSUTCDATETIME()`; every UPDATE sets `ModifiedOn`.
+- No triggers on transactional tables. Exception: loop prevention on the three tree tables.
+- SQL scripts: re-runnable (`IF OBJECT_ID ... IS NULL`), named constraints (`PK_`, `UQ_`, `FK_`,
+  `CK_`, `IX_`, `UX_`), template scripts start with a guard that refuses to run outside a
+  `Tenant_` database. Every schema script gets a PASS/FAIL test script in `tests/`.
 - Money `DECIMAL(19,4)`, quantities `DECIMAL(18,4)`, dates `DATETIME2` (UTC).
 - C#: PascalCase types/methods, camelCase locals, async methods end in `Async`.
   Magic numbers (e.g. the 10^10 and 1000 multipliers) as named constants in one place.
@@ -150,12 +167,17 @@ Client → .NET Web API ──(writes)──> Tenant DB (one per tenant)
 - [x] Design: tenancy, document model, access control (ADR-001 to ADR-003)
 - [x] Review ADRs → Accepted → committed to `/docs/adr`
 - [x] Small fix: ADR-001 TenantId limit 922,337,202 → 922,336 (system-wide, due to stakeholderTypeKey)
-- [ ] Small fix: `.gitattributes` for line endings (LF/CRLF warning)
+- [x] Small fix: `.gitattributes` for line endings (LF/CRLF warning)
+- [x] ADR-001: tenant-from-token safeguard; ADR-002: schema decisions from the SQL session
+- [x] SQL: TenantConfig tables (Tenant, DbServer, SearchCluster, UserLogin) + 8 safeguard checks
+- [x] SQL: `Tenant_Acme` database created (000)
+- [x] SQL template 001_masters (7 tables) + 002_trees (3 trees + Item + loop triggers) + 7 tree checks
 - [ ] Remaining design: ES mapping (field by field), indexer flow, search API shape
-- [ ] SQL scripts: TenantConfig tables (Tenant, DbServer, SearchCluster, UserLogin)
-- [ ] SQL scripts: tenant template (`Tenant_Acme`): master tables, trees (single root),
-      users/activities/grants, Document + 5 doc types, AccessRule, DocumentTypeSetting,
-      CustomRuleAttribute, UserIdSeq; reference data
+- [ ] SQL template 003_users_access (UserIdSeq, User, UserActivity, grants, AccessRule,
+      DocumentTypeSetting, CustomRuleAttribute) + tests
+- [ ] SQL template 004_documents + 005_document_types + tests
+- [ ] Reference data (doc types, statuses, allowed statuses, stakeholder types, activities, UoM,
+      tree roots, sample rules)
 - [ ] Credential encryption (AES-GCM) + ops console tool
 - [ ] Second tenant (`Tenant_Globex`) from the same template
 - [ ] Data generator (trees, users, 5 doc types; 100k → millions)
@@ -163,6 +185,13 @@ Client → .NET Web API ──(writes)──> Tenant DB (one per tenant)
 - [ ] Rule engine: parser + ES compiler + leak tests
 - [ ] Search API (keyword, filters, aggregations, access filter) + document-open access check
 - [ ] Leak test suite
+
+**Session plan (alternate creative / routine; target Phase 1 ≈ early Jan):**
+1. ES mapping design → 003_users_access  2. 004 + 005 (batched)  3. Data generator design
+4. Data generator build + reference data + Globex  5. ES index + aliases + first bulk load
+6–7. Rule engine (parser + ES compiler)  8. Credential encryption + ops tool
+9–10. Search API + document-open check  11. Leak test suite → Phase 1 done
+(Owner plan: sessions 1+2 on Dec 8, 3+4 on Dec 9.)
 
 ### Phase 2 — Sync & Operations
 - [ ] Enable SQL Server CDC per tenant DB
@@ -202,6 +231,7 @@ per-tenant display names.
 ## 9. Session Log (newest first)
 | Date | What was done | Next step | Open issues |
 |---|---|---|---|
+| 2026-12-08 | First code. TenantConfig schema + 8 PASS/FAIL safeguard checks; Tenant_Acme created (SIMPLE recovery, snapshot reads); template 001_masters (DocTypeKey in DB, global Status + DocumentType_Status, Supplier/Item IsActive, UoM master) and 002_trees (one root, no self-parent, loop-prevention triggers as a deliberate exception) + 7 tree checks; .gitattributes; ADR-001/002 updated. ~9 commits pushed | Session 1: ES mapping design → 003_users_access | none |
 | 2026-12-07 | Reviewed and accepted ADR-001 to 003 (committed + pushed). Key changes: GlobalUserId (TenantId×10^10+UserId), DbServer/SearchCluster tables with AES-GCM encrypted passwords, touch rule + RowVersion as ES version, stakeholderTypeKey, linkedDocuments, creatorName indexed, deleted docs removed from ES, single root per tree, rules ES-only (no SQL compiler), platform boundary, CustomRuleAttribute, user status handling, TTLs 60/15 min | Update context files; SQL scripts for TenantConfig | ADR-001 TenantId limit line; .gitattributes |
 | 2026-12-06 | mssql extension connected; TenantConfig DB created. Designed tenancy, P2P document model, search index and access control; ADR-001 to 003 drafted (Proposed) | Review ADRs; SQL scripts for TenantConfig + Tenant_Acme | ADR review pending |
 | 2026-12-02 | Repo, folders, Docker Compose (SQL Server 2022, ES 9.3.2, Kibana) running and verified | Design SQL schema | none |
