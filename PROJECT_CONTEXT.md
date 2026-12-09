@@ -48,15 +48,15 @@ Client → .NET Web API ──(writes)──> Tenant DB (one per tenant)
 - SQL: database per tenant (`Tenant_Acme`, `Tenant_Globex`). `TenantConfig` DB holds:
   `Tenant` (TenantId, Name, DbServerId, DatabaseName, SearchClusterId, SearchIndexAlias, Status),
   `DbServer` and `SearchCluster` (host/endpoint, plain Username, PasswordEncrypted),
-  `UserLogin` (GlobalUserId PK, Email unique, TenantId computed + FK, Status).
+  `UserLogin` (GlobalUserId PK, Email unique, TenantId computed + FK, IsActive).
 - **GlobalUserId = TenantId × 10^10 + UserId** (BIGINT). UserId from a SEQUENCE in the tenant DB.
   Stored in both `UserLogin` and the tenant `User` table (set once, for support). One `UserKey`
   helper builds/splits it. Every request checks token tenantId = GlobalUserId / 10^10.
 - User creation: email free? → next UserId → insert User (Pending) → insert UserLogin → Active.
   The tenant always comes from the caller's token, never the request body; only the
   provisioning (tenant creation) tool sets a TenantId explicitly.
-- Two status levels: `Tenant.Status` and `UserLogin.Status`; if UserLogin or the tenant `User`
-  table says not Active → deny. No status on DbServer / SearchCluster.
+- Two switches: `Tenant.Status` and `UserLogin.IsActive`; if UserLogin or the tenant `User`
+  table says inactive → deny. User creation: User (IsActive 0) → UserLogin → IsActive 1. No status on DbServer / SearchCluster.
 - Credentials: AES-GCM encrypted passwords, one common key, key-version byte. Rotation =
   update row + clear cache + rebuild client (no restart). Ops console tool (set/get/decrypt),
   reveals audited. `.env` holds only 2 bootstrap secrets: `ENCRYPTION_KEY`, TenantConfig connection.
@@ -94,12 +94,16 @@ Client → .NET Web API ──(writes)──> Tenant DB (one per tenant)
 - Platform boundary: search platform owns lists, search, filters, sorting, relevance and the
   document-open access check; product teams own detail pages and their data.
 - Users get activities (access levels) directly. Roles are templates at user creation only.
-  All user references in the tenant DB use GlobalUserId.
-- `AccessRule` (DocTypeId + ActivityId → Expression), e.g.
-  `Creator | Stakeholder | (Cat & Org & Reg)`. No activity → default rule `Creator`.
-- `CustomRuleAttribute`: governed extension point (UserRef / Tree fields under `custom.*`).
-  Phase 1 builds built-in tokens only.
-- `DocumentTypeSetting`: direction per dimension (Down / Both) per tenant + doc type.
+  All user references in the tenant DB use GlobalUserId. `User.IsActive` (no workflow status).
+- `AccessRule` (DocTypeId, Priority 1,2,3…, IsDefault, Expression) + `AccessRule_Activity`
+  (MustHave 1 = needs ANY, 0 = must have NONE). First matching rule wins → default rule
+  (optional, product team's choice) → otherwise deny. `vw_AccessRule` = readable view.
+- `RuleAttribute`: every token (built-in + custom): Kind UserRef / Tree / FixedValue
+  (Operator ==, !=, >, <…; CompareValue, IsArray). ES is the source of truth; product teams
+  choose the field. Phase 1 builds built-in tokens only.
+- `DocumentTypeSetting` rows (DocTypeId, RuleAttributeId, Direction Down/Both); Tree attributes
+  only (composite FK). One service (rule engine + access control), 2-level cache; a user is
+  evaluated for all doc types at first call. Token = identity only.
 - Missing mapping or grant → that part fails (deny). One root per tree (filtered unique index);
   admin = grants on the three roots.
 - **Rules run only in Elasticsearch** (one compiler). Document-open check = `ids` + access
@@ -145,7 +149,9 @@ Client → .NET Web API ──(writes)──> Tenant DB (one per tenant)
 - SQL scripts: re-runnable (`IF OBJECT_ID ... IS NULL`), named constraints (`PK_`, `UQ_`, `FK_`,
   `CK_`, `IX_`, `UX_`), template scripts start with a guard that refuses to run outside a
   `Tenant_` database. Every schema script gets a PASS/FAIL test script in `tests/`.
-- Money `DECIMAL(19,4)`, quantities `DECIMAL(18,4)`, dates `DATETIME2` (UTC).
+- Money `DECIMAL(19,4)`, quantities `DECIMAL(18,4)`. Audit timestamps `DATETIME2` (UTC);
+  business dates (order, due, receipt, validity) `DATE`.
+- Reserved words to avoid / bracket: `[User]` (bracketed), `LineNo` → use `LineNumber`.
 - C#: PascalCase types/methods, camelCase locals, async methods end in `Async`.
   Magic numbers (e.g. the 10^10 and 1000 multipliers) as named constants in one place.
 - SQL tables: PascalCase singular (`Document`, `PurchaseOrderLine`); link tables `Document_Category`.
@@ -172,10 +178,13 @@ Client → .NET Web API ──(writes)──> Tenant DB (one per tenant)
 - [x] SQL: TenantConfig tables (Tenant, DbServer, SearchCluster, UserLogin) + 8 safeguard checks
 - [x] SQL: `Tenant_Acme` database created (000)
 - [x] SQL template 001_masters (7 tables) + 002_trees (3 trees + Item + loop triggers) + 7 tree checks
+- [x] SQL template 003_users_access (UserIdSeq, User, grants, RuleAttribute, AccessRule +
+      AccessRule_Activity, DocumentTypeSetting, vw_AccessRule) + 17 checks
+- [x] TenantConfig migration 002: UserLogin.Status → IsActive
+- [x] SQL template 004_documents + 005_document_types (incl. DocumentSubType) + 15 checks
+      → full tenant schema: 37 tables, 1 sequence, 1 view, 3 triggers; 47 checks passing
+- [x] ADR-001/002/003 updated with the Dec 9 decisions
 - [ ] Remaining design: ES mapping (field by field), indexer flow, search API shape
-- [ ] SQL template 003_users_access (UserIdSeq, User, UserActivity, grants, AccessRule,
-      DocumentTypeSetting, CustomRuleAttribute) + tests
-- [ ] SQL template 004_documents + 005_document_types + tests
 - [ ] Reference data (doc types, statuses, allowed statuses, stakeholder types, activities, UoM,
       tree roots, sample rules)
 - [ ] Credential encryption (AES-GCM) + ops console tool
@@ -187,11 +196,10 @@ Client → .NET Web API ──(writes)──> Tenant DB (one per tenant)
 - [ ] Leak test suite
 
 **Session plan (alternate creative / routine; target Phase 1 ≈ early Jan):**
-1. ES mapping design → 003_users_access  2. 004 + 005 (batched)  3. Data generator design
-4. Data generator build + reference data + Globex  5. ES index + aliases + first bulk load
-6–7. Rule engine (parser + ES compiler)  8. Credential encryption + ops tool
-9–10. Search API + document-open check  11. Leak test suite → Phase 1 done
-(Owner plan: sessions 1+2 on Dec 8, 3+4 on Dec 9.)
+1. ✅ 003_users_access  2. ✅ 004 + 005  →  NEXT: ES mapping design + data generator design
+3. Data generator build + reference data + Globex  4. ES index + aliases + first bulk load
+5–6. Rule engine (parser + ES compiler)  7. Credential encryption + ops tool
+8–9. Search API + document-open check  10. Leak test suite → Phase 1 done
 
 ### Phase 2 — Sync & Operations
 - [ ] Enable SQL Server CDC per tenant DB
@@ -231,6 +239,7 @@ per-tenant display names.
 ## 9. Session Log (newest first)
 | Date | What was done | Next step | Open issues |
 |---|---|---|---|
+| 2026-12-09 | Full tenant SQL schema done. 003_users_access with a redesigned rule engine (priority rules + ShouldHave/MustNotHave activity conditions, optional default, RuleAttribute UserRef/Tree/FixedValue, row-based DocumentTypeSetting tree-only via composite FK, readable view) + 17 checks; UserLogin Status→IsActive migration; 004 Document + links and 005 five doc types (header composite key, DocumentSubType, LineId, DATE business dates, LineNumber) + 15 checks; ADR-001/002/003 updated | ES mapping design + data generator design | none |
 | 2026-12-08 | First code. TenantConfig schema + 8 PASS/FAIL safeguard checks; Tenant_Acme created (SIMPLE recovery, snapshot reads); template 001_masters (DocTypeKey in DB, global Status + DocumentType_Status, Supplier/Item IsActive, UoM master) and 002_trees (one root, no self-parent, loop-prevention triggers as a deliberate exception) + 7 tree checks; .gitattributes; ADR-001/002 updated. ~9 commits pushed | Session 1: ES mapping design → 003_users_access | none |
 | 2026-12-07 | Reviewed and accepted ADR-001 to 003 (committed + pushed). Key changes: GlobalUserId (TenantId×10^10+UserId), DbServer/SearchCluster tables with AES-GCM encrypted passwords, touch rule + RowVersion as ES version, stakeholderTypeKey, linkedDocuments, creatorName indexed, deleted docs removed from ES, single root per tree, rules ES-only (no SQL compiler), platform boundary, CustomRuleAttribute, user status handling, TTLs 60/15 min | Update context files; SQL scripts for TenantConfig | ADR-001 TenantId limit line; .gitattributes |
 | 2026-12-06 | mssql extension connected; TenantConfig DB created. Designed tenancy, P2P document model, search index and access control; ADR-001 to 003 drafted (Proposed) | Review ADRs; SQL scripts for TenantConfig + Tenant_Acme | ADR review pending |
