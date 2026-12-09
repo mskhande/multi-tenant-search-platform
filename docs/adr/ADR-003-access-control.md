@@ -1,7 +1,7 @@
 # ADR-003: Access Control Model
 
 - **Status:** Accepted
-- **Date:** 2026-12-06 (proposed), 2026-12-07 (accepted)
+- **Date:** 2026-12-06 (proposed), 2026-12-07 (accepted), 2026-12-09 (updated)
 - **Decider:** Manas Khande
 
 ## Context
@@ -32,80 +32,108 @@ This engine decides **visibility only** (who can see a document). Authorisation 
 ### Users and activities (tenant DB)
 
 ```
-User                  UserId BIGINT PK (SEQUENCE), GlobalUserId BIGINT UNIQUE,
-                      Email, FirstName, LastName,
-                      Status TINYINT (Pending / Active / Inactive), ManagerGlobalUserId
-Activity              ActivityId INT PK, ActivityName (reference only)
-UserActivity          GlobalUserId, ActivityId
-User_Category         GlobalUserId, CategoryId     grants: stored as assigned, not expanded
-User_Organisation     GlobalUserId, OrgId
-User_Region           GlobalUserId, RegionId
+User                  UserId BIGINT PK (from SEQUENCE UserIdSeq), GlobalUserId BIGINT UNIQUE,
+                      Email UNIQUE, FirstName, LastName,
+                      IsActive BIT (default 0), ManagerGlobalUserId (FK -> User)
+Activity              ActivityId INT PK, ActivityName
+UserActivity          GlobalUserId, ActivityId          PK (both)
+User_Category         GlobalUserId, CategoryId          PK (both); grants stored as assigned
+User_Organisation     GlobalUserId, OrgId               PK (both)
+User_Region           GlobalUserId, RegionId            PK (both)
 ```
 
 - All user references use the **GlobalUserId** (ADR-001), the same value stored in ES
   (`creatorId`, `stakeholders.stakeholderId`).
+- `IsActive` is the only user state the platform cares about (can the user log in and see
+  data?). HR / business states (onboarding, on leave, ...) are the tenant's own concern and
+  are not modelled. A new user starts at `IsActive = 0` until creation completes (ADR-001).
 - Activities are **access levels** assigned directly to users.
 - **Roles are templates used at user creation** (selecting "Buyer" pre-fills activities).
-  Roles are not stored against users; only activities are. Changing a template later does
-  not change existing users.
+  Roles are not stored against users; only activities are.
 
-### Rules: an expression per document type and activity
+### Rule attributes: every token a rule can use
+
+```
+RuleAttribute
+  RuleAttributeId  TINYINT PK (fixed IDs)
+  Token            UNIQUE        word used in expressions
+  Kind             TINYINT       1 UserRef · 2 Tree · 3 FixedValue
+  EsField                        path in the search document (ES is the source of truth)
+  Operator                       ==, !=, >, <, >=, <=            (FixedValue only)
+  CompareValue                   e.g. 'false', '0' or '[1, 2, 3]' (FixedValue only)
+  IsArray          BIT           1 = CompareValue is a JSON list  (FixedValue only)
+  IsCustom         BIT           0 = built-in, 1 = added by a product team (for views)
+  DocTypeId        NULL = all document types
+```
+
+| Token | Kind | EsField | Compared with |
+|---|---|---|---|
+| Creator | UserRef | `creatorId` | the user's GlobalUserId |
+| Stakeholder | UserRef | `stakeholders.stakeholderId` | the user's GlobalUserId |
+| Cat / Org / Reg | Tree | `category` / `org` / `region` | the user's grants + direction |
+| e.g. NotConfidential | FixedValue | `custom.isConfidential` | `== false` |
+
+- **UserRef:** the field equals the current user's GlobalUserId.
+- **Tree:** the user's grants, with the Down / Both direction from `DocumentTypeSetting`.
+- **FixedValue:** the field compared with a fixed value written in the attribute. With
+  `IsArray = 1`, `==` means "is in the list" and `!=` means "is not in the list".
+- Product teams decide what to index and where (any field name); the search team registers
+  the attribute. The database enforces: FixedValue needs operator + value; other kinds must
+  leave them empty; arrays allow only `==` / `!=` and must be valid JSON.
+- **Phase 1 builds only the built-in tokens.** Custom attributes are designed now.
+
+### Rules: priority order with activity conditions
 
 ```
 AccessRule
-  RuleId        BIGINT PK
-  DocTypeId     INT FK -> DocumentType
-  ActivityId    INT FK -> Activity
-  Expression
+  RuleId         INT PK
+  DocTypeId      INT FK -> DocumentType
+  Priority       SMALLINT      1, 2, 3 ... (UNIQUE per document type)
+  IsDefault      BIT           fallback rule, checked last (at most one per document type)
+  Expression     e.g. Creator | Stakeholder | (Cat & Org & Reg)
+
+AccessRule_Activity              (activity conditions of a rule)
+  RuleId         FK -> AccessRule (ON DELETE CASCADE)
+  ActivityId     FK -> Activity   (an activity used by a rule cannot be deleted)
+  MustHave       BIT           1 = user needs ANY of these · 0 = user must have NONE of these
+  PK (RuleId, ActivityId)
+
+vw_AccessRule                    readable view: one row per rule with ShouldHaveAny /
+                                 MustNotHave as activity-name lists (for people; code reads
+                                 the tables)
 ```
 
-| Access level | Example expression |
-|---|---|
-| Restricted | `Creator` |
-| Semi-restricted | `Creator \| Stakeholder` |
-| Full | `Creator \| Stakeholder \| (Cat & Org & Reg)` |
+- **Evaluation per document type:** rules in priority order; the **first rule whose activity
+  conditions match the user wins**; then the default rule if the product has one;
+  **no match -> deny** (a warning is logged; the user sees nothing, nothing crashes).
+- Whether a default rule exists, and what it allows, is the product team's decision
+  (recommended: least access, e.g. `Creator`). A default rule has no activity conditions.
+- Grammar: tokens from `RuleAttribute`, operators `|` (OR) and `&` (AND), parentheses.
+  Within one tree, multiple grants combine with OR. Expressions are validated on save.
+- Conditions are rows, not JSON lists, so foreign keys protect them: deleting an activity
+  that a "must NOT have" condition uses would otherwise silently widen access.
 
-- Grammar: `Creator`, `Stakeholder`, `Cat`, `Org`, `Reg`, registered custom tokens (see
-  below), operators `|` (OR) and `&` (AND), parentheses. The expression defines which
-  dimensions apply to each document type.
-- Within one dimension, multiple grants combine with OR.
-- Expressions are validated on save: unknown tokens or bad brackets are rejected.
-- **No activity** -> default rule `Creator`.
+Example (PO): rule 1 = has *PO Full* or *PO Admin*, and NOT *PO Restricted* ->
+`Creator | Stakeholder | (Cat & Org & Reg)`; rule 2 = has *PO Semi* -> `Creator | Stakeholder`;
+default -> `Creator`.
 
-### Custom rule attributes (extension point)
-
-A product team that needs access on an extra field (for example a Reviewer, or a cost-centre
-tree) requests it from the search team, who registers it:
+### Hierarchy direction: per document type + tree attribute
 
 ```
-CustomRuleAttribute        (in each tenant DB)
-  AttributeId   INT PK
-  Token                     e.g. "Reviewer", used in expressions
-  DocTypeId     INT FK -> DocumentType
-  EsField                   e.g. "custom.reviewerId"
-  Kind          TINYINT     1 = UserRef, 2 = Tree
+DocumentTypeSetting        (one row per document type and Tree attribute)
+  DocTypeId          FK -> DocumentType
+  RuleAttributeId    FK -> RuleAttribute (Tree kind only)
+  Direction          TINYINT   0 = Down, 1 = Both
+  PK (DocTypeId, RuleAttributeId)
 ```
 
-- **UserRef:** matches when the field equals the current user's GlobalUserId.
-- **Tree:** same `mapped` / `path` shape and Down / Both logic as Category, Org and Region.
-- Custom fields live under `custom.*`, are numeric, and are added to the mapping explicitly
-  (`dynamic: strict` stays).
-- Fields are added only through this governed process (product team -> search team), not
-  from a UI, so mapping growth stays controlled.
-- **Phase 1 builds only the built-in tokens.** The extension point is designed now; a demo
-  attribute can follow later.
+- Rows instead of one column per tree: a new tree (including a custom one) needs no schema
+  change.
+- A fixed computed `AttributeKind = 2` plus a composite FK to `RuleAttribute (Id, Kind)` lets
+  only Tree attributes get a direction (Creator cannot be "Both").
+- A missing row means **Down** (the narrower option).
 
-### Hierarchy direction: per tenant + document type + dimension
-
-```
-DocumentTypeSetting        (in each tenant DB)
-  DocTypeId           INT PK, FK -> DocumentType
-  CategoryDirection   TINYINT   0 = Down, 1 = Both
-  OrgDirection        TINYINT
-  RegionDirection     TINYINT
-```
-
-Evaluation for one dimension (Region shown):
+Evaluation for one tree (Region shown):
 - **Down:** `region.path.id` contains any of the user's grants
 - **Both:** Down **OR** `region.mapped.id` contains any ancestor of the user's grants
 
@@ -123,20 +151,18 @@ Example tree `Asia(1) > India(2) > Mumbai(3), Delhi(4)`, user granted Mumbai, di
 ### Tree roots and tenant admin
 
 - Each tree table has **exactly one root** (`All Categories`, `All Organisations`, `Global`),
-  created during tenant provisioning and never deleted.
-- Enforced by a filtered unique index per tree table, e.g.
-  `CREATE UNIQUE INDEX UX_Category_SingleRoot ON Category (ParentId) WHERE ParentId IS NULL;`
-- **Tenant admin** = Full rule with grants on the three roots. No special query path.
+  created during tenant provisioning and never deleted (filtered unique index; loops are
+  blocked by a trigger, see ADR-002).
+- **Tenant admin** = a rule with grants on the three roots. No special query path.
 
 ### Edge cases (fail safe)
 
 | Situation | Result |
 |---|---|
 | Document missing a mapping the rule uses | That part of the rule fails |
-| User missing a grant the rule uses | That part fails -> effectively `Creator \| Stakeholder` |
-| User has no activity | Default rule `Creator` |
-| Conflicting activities (e.g. Restricted + Full) | Rejected by the API at user creation; if present anyway, most restrictive applies and a warning is logged |
-| User status Pending or Inactive | Deny everything |
+| User missing a grant the rule uses | That part fails |
+| No rule matches and no default rule | Deny (warning logged) |
+| User inactive (`IsActive = 0` in User or UserLogin) | Deny everything |
 | Evaluation error | Deny |
 
 Missing data only ever narrows access, never widens it.
@@ -144,9 +170,9 @@ Missing data only ever narrows access, never widens it.
 ### User status
 
 - Checked **at login** and **during access evaluation** (every cache miss reloads the user).
-- **Deactivation:** `User.Status = Inactive` -> CDC -> `HDEL dac:{tenantId} {globalUserId}`
-  -> the user's next request misses the cache -> evaluation finds Inactive -> 401 -> UI
-  redirects to login -> login is denied. No per-request status check and no token blacklist.
+- **Deactivation:** `User.IsActive = 0` -> CDC -> `HDEL dac:{tenantId} {globalUserId}`
+  -> the user's next request misses the cache -> evaluation finds the user inactive -> 401 ->
+  UI redirects to login -> login is denied. No per-request status check, no token blacklist.
 
 ### One rule, one compiler (Elasticsearch)
 
@@ -155,6 +181,8 @@ Expression -> parse -> syntax tree -> Elasticsearch bool filter
 ```
 
 - Access rules run **only in Elasticsearch**. SQL never evaluates rules.
+- The DAC service builds the **full ES query**: the user's activities select the rule; the
+  user's grants and GlobalUserId fill in the values.
 - **Search and lists:** access filter attached to every query.
 - **Opening a document:** access check API runs `ids = [documentId]` + access filter in ES.
   Found -> allowed; not found -> 403.
@@ -162,21 +190,29 @@ Expression -> parse -> syntax tree -> Elasticsearch bool filter
   be indexed yet; the save response returns the saved document).
 - The central query builder is the only code that builds access filters or ES queries.
 
-### Caching (two levels, Redis)
+### Service and caching (one service, two cache levels, Redis)
+
+The rule engine (loads and parses rules, compiles to ES) and access control (evaluates users,
+manages the cache) are **two components inside one service**, not separate services.
 
 | Level | Key | Content | TTL |
 |---|---|---|---|
-| 1. Per tenant | `rules:{tenantId}` | Parsed rules + `DocumentTypeSetting` + custom attributes | 60 min |
-| 2. Per user | hash `dac:{tenantId}`, field `{globalUserId}` | Evaluated access filter, ready to attach to a query | 15 min |
+| 1. Per tenant | `rules:{tenantId}` | Rules + conditions + `RuleAttribute` + `DocumentTypeSetting` | 60 min |
+| 2. Per user | hash `dac:{tenantId}`, field `{globalUserId}` | Evaluated access filter for **every** document type | 15 min |
 
-- Loaded on first request (cache-aside), not only at login.
-- The token carries `tenantId` + `globalUserId` only. No permissions in the token.
+- **First call for a user:** tenant rules loaded (cache-aside) -> the user is evaluated for
+  **all** document types at once -> cached; later calls for any document type hit the cache.
+- **The login token carries `tenantId` + `globalUserId` only.** Activities and grants are
+  loaded by the DAC service from the tenant DB and kept in the user cache, never put in the
+  token (lesson from the generic-token incident: stored permissions must not be trusted
+  blindly).
 - **Invalidation**, triggered by CDC events from the existing Debezium pipeline:
-  - Rule, setting or custom attribute change -> delete `rules:{tenantId}` and `dac:{tenantId}`
-  - User's activities, grants or status change -> `HDEL dac:{tenantId} {globalUserId}`
+  - Rule, condition, attribute or setting change -> delete `rules:{tenantId}` and `dac:{tenantId}`
+  - User's activities, grants or IsActive change -> `HDEL dac:{tenantId} {globalUserId}`
   - Tree node moved -> delete `dac:{tenantId}`
 - TTL is a safety net in case an invalidation is missed.
-- A failed or empty evaluation is cached as deny, never as "no filter".
+- A failed, empty or unreadable cache entry means deny, never "no filter".
+- Redis is never exposed publicly and requires a password (`.env`); TLS in production.
 - **Known limitation:** an evaluation in progress during invalidation can write back a stale
   entry, which lives until TTL expiry. Accepted; a version number per tenant would remove it.
 
@@ -192,13 +228,19 @@ Expression -> parse -> syntax tree -> Elasticsearch bool filter
 | Separate query path for admins | Root-node grants reuse the same tested logic |
 | Amount-based rules in the access engine | Workflow concern, not visibility |
 | Per-request user status check / token blacklist | Cache clear on deactivation forces re-evaluation on the next request |
+| One rule per activity (old draft) | Real users hold combinations of activities; priority + have / must-not-have conditions express them |
+| Activity conditions as JSON lists in one table | Readable, but no foreign keys: a deleted activity could silently widen access; rows + a readable view instead |
+| One direction column per tree | A new tree would need a schema change; rows per tree attribute instead |
+| Permissions inside the login token | Can be stale or wrong and get trusted blindly (generic-token incident) |
+| Rule engine and access control as separate services | Extra network calls and failure points for no benefit; two components in one service |
 
 ## Consequences
 
 **Positive**
 - One rule engine and one compiler; search and document-open checks always agree.
 - Clear ownership between the search platform and product teams.
-- New access dimensions can be added through custom rule attributes without changing the engine.
+- New access dimensions (user references, trees, fixed-value filters) can be added through
+  `RuleAttribute` without changing the engine or the schema.
 
 **Negative / accepted trade-offs**
 - **If Elasticsearch is down,** search, lists and document-open access checks are unavailable.
@@ -214,8 +256,9 @@ Expression -> parse -> syntax tree -> Elasticsearch bool filter
 - Mumbai user must not see Delhi documents under direction Both
 - Document missing a required mapping
 - User missing a grant
-- User with no activity sees only own documents
-- Conflicting activities fall back to most restrictive
+- User whose activities match no rule gets only the default rule (or nothing if none)
+- A "must NOT have" activity stops a broader rule from matching
+- Rules are applied in priority order (first match wins)
 - Deactivated user is denied on the next request
 - A second root node is rejected by the database
 
@@ -223,11 +266,13 @@ Expression -> parse -> syntax tree -> Elasticsearch bool filter
 It checks that every `mapped.id` appears in `path.id`, that no configured dimension is empty,
 and that deleted documents are absent, and re-queues mismatches before users notice.
 
-**Audit:** every change to rules, settings, custom attributes, activities, grants and user
-status is written to the MongoDB audit log.
+**Audit:** every change to rules, conditions, rule attributes, settings, activities, grants
+and user IsActive is written to the MongoDB audit log.
+
+**Schema tests:** `tests/003_users_access_checks.sql` (17 checks).
 
 ## Future Work
 - "Why can I see this?" explanation per search result (which part of the rule matched).
 - Rule-level direction override (e.g. `Reg:Both` in an expression) if a tenant needs it per activity.
 - Type-specific stakeholder rules (e.g. `Stakeholder:Approver` via `stakeholderTypeKey`).
-- A demo custom rule attribute (e.g. `Reviewer`).
+- A demo custom rule attribute (e.g. `Reviewer`, or a FixedValue filter).

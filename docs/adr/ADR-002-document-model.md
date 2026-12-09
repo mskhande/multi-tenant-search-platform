@@ -1,7 +1,7 @@
 # ADR-002: Document Model and Search Index Design
 
 - **Status:** Accepted
-- **Date:** 2026-12-06 (proposed), 2026-12-07 (accepted)
+- **Date:** 2026-12-06 (proposed), 2026-12-07 (accepted), 2026-12-09 (updated)
 - **Decider:** Manas Khande
 
 ## Context
@@ -17,7 +17,9 @@ line data. All five must be searchable together, with access control applied (AD
   Text is used only for display and full-text search, never for filtering access.
 - **Exception:** international standard codes (ISO 4217 currency) are stored as-is:
   `CHAR(3)` in SQL, `keyword` in ES. They are fixed, global and already act as IDs.
-- Money `DECIMAL(19,4)`, quantities `DECIMAL(18,4)`, dates `DATETIME2` (UTC).
+- Money `DECIMAL(19,4)`, quantities `DECIMAL(18,4)`. Audit timestamps (`CreatedOn`,
+  `ModifiedOn`) `DATETIME2` (UTC); business dates (order, due, receipt, contract validity)
+  `DATE` (a calendar day, the same in every time zone).
 - Enum-like values (status, type) stored as `TINYINT` with fixed values, named in a master table.
 - Pure on/off flags are `IsActive BIT`; values with a lifecycle (more than two states, or
   likely to gain states) are `Status TINYINT`.
@@ -91,21 +93,23 @@ to the wrong tree.
 
 ```
 Document
-  DocumentId      BIGINT PK
-  DocumentCode    unique business number, e.g. PO-2026-000845
+  DocumentId      BIGINT PK (IDENTITY)
+  DocumentCode    unique within the tenant, e.g. PO-2026-000845
   DocTypeId       INT FK -> DocumentType
   DocumentName
   StatusId        TINYINT    FK (DocTypeId, StatusId) -> DocumentType_Status
-  CreatorId       BIGINT     GlobalUserId; kept on Document, separate from stakeholders
+  CreatorId       BIGINT     GlobalUserId, FK -> User; kept separate from stakeholders
   Currency        CHAR(3)    ISO 4217
   TotalAmount
   RevisionNo
   IsDeleted
   RowVersion      ROWVERSION used as the ES external version
-  CreatedOn, ModifiedBy, ModifiedOn   ModifiedOn set by SQL (UTC), for people / diagnostics
+  CreatedOn, ModifiedBy, ModifiedOn   ModifiedBy = GlobalUserId (FK); ModifiedOn UTC
 
-Document_Stakeholder    DocumentId, StakeholderId (BIGINT, GlobalUserId),
+Document_Stakeholder    DocumentId, StakeholderId (BIGINT, GlobalUserId, FK -> User),
                         StakeholderTypeId (TINYINT FK), ApprovalSequence
+                        PK (DocumentId, StakeholderId, StakeholderTypeId): one person may
+                        hold several roles, but each role only once
 Document_Category       DocumentId, CategoryId
 Document_Organisation   DocumentId, OrgId
 Document_Region         DocumentId, RegionId
@@ -120,6 +124,23 @@ level are a single `term` filter on a top-level field, independent of stakeholde
 ### Document types
 
 Each header uses `DocumentId` as both primary key and foreign key to `Document`.
+
+**Integrity rules (enforced by the database, tested by `tests/004_005_document_checks.sql`):**
+- Each header has a fixed computed `DocTypeId` (e.g. 2 for PurchaseOrder) and a composite FK
+  `(DocumentId, DocTypeId)` -> `Document`: a PO header can only belong to a PO document, and a
+  document can never have two headers.
+- Header "types" (OrderType, InvoiceType, ...) are one shared master `DocumentSubType`
+  `(DocTypeId, SubTypeId, Name)`; headers store `SubTypeId` with a composite FK, so a PO can
+  only get a PO sub-type.
+- Lines have their own `LineId` (BIGINT IDENTITY) because other documents point to single
+  lines (three-way match); `LineNumber` is unique per document.
+- Links to other documents point to the specific header table (e.g. `GoodsReceipt.OrderDocumentId`
+  -> `PurchaseOrder`), so a receipt can only reference a real PO.
+- `ItemId` may be NULL on lines (free-text / service lines); contract lines need an item or a
+  category. Basic sanity checks: quantity > 0, contract end >= start, min <= max quantity.
+- Workflow statuses inside documents (MatchStatus, PaymentStatus, LineStatus, ...) are
+  product-team concerns: plain `TINYINT`, no master table.
+- Addresses are plain IDs (no Address table yet).
 
 | Type | Header (type-specific fields) | Lines |
 |---|---|---|
@@ -191,7 +212,7 @@ ContractLine --> PurchaseOrderLine <-- RequisitionLine (source)
   },
 
   "lines": [
-    { "lineNo": 1, "itemId": 9001, "description": "Dell Latitude 5450",
+    { "lineNumber": 1, "itemId": 9001, "description": "Dell Latitude 5450",
       "quantity": 10, "unitPrice": 95000.00, "lineAmount": 950000.00 }
   ]
 }
@@ -261,6 +282,9 @@ ContractLine --> PurchaseOrderLine <-- RequisitionLine (source)
 | Statuses | Separate status list per document type | "All Approved documents" would need a different ID per type; facets would not merge |
 | Document type keys | C# enum / separate ES document-type table | Key kept in `DocumentType.DocTypeKey`: visible in SQL, one source; alias names follow a naming rule |
 | Tree loops | Check only in application code | Any direct SQL update could create a loop; a trigger enforces it in the database |
+| Header types | One master table per document type | One shared `DocumentSubType` covers all five |
+| Line keys | (DocumentId, LineNumber) as the key | Links would need two columns and break on renumbering; `LineId` is one stable pointer |
+| Line number column | `LineNo` | `LINENO` is a reserved word in SQL Server; `LineNumber` used instead |
 | IDs | `keyword` | Project convention: all filter IDs are numeric |
 | Stakeholder names | Indexed | Personal data in the index; rename forces reindex |
 | Creator name | Not indexed, looked up per page | Landing pages should need one ES call only |

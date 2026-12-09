@@ -1,7 +1,7 @@
 # ADR-001: Tenancy Model
 
 - **Status:** Accepted
-- **Date:** 2026-12-06 (proposed), 2026-12-07 (accepted)
+- **Date:** 2026-12-06 (proposed), 2026-12-07 (accepted), 2026-12-09 (updated)
 - **Decider:** Manas Khande
 
 ## Context
@@ -48,8 +48,12 @@ UserLogin
   GlobalUserId      BIGINT PK     TenantId x 10^10 + UserId
   Email             unique
   TenantId          INT FK -> Tenant   computed from GlobalUserId (persisted)
-  Status            TINYINT       Active / Inactive
+  IsActive          BIT           1 = can log in (default 1; see creation order)
 ```
+
+- Two access switches: `Tenant.Status` (whole company) and `UserLogin.IsActive` (one person).
+  If `UserLogin` OR the tenant's `User` table says inactive -> deny.
+  No status on `DbServer` / `SearchCluster` (operations decide on cleanup).
 
 - **Login:** email -> `UserLogin` -> GlobalUserId + TenantId -> tenant DB -> user loaded -> token issued.
 - **Requests:** token carries `tenantId` + `globalUserId` only -> `TenantResolver` checks they
@@ -69,9 +73,12 @@ UserLogin
 - Stored in both `UserLogin` and the tenant's `User` table, set once and never updated,
   so support can match logs, cache and DB rows with a plain query.
 - Built and split only by one helper (`UserKey`) in `/Core`.
-- **Creation order:** email free in `UserLogin`? -> next UserId -> insert `User` (Pending)
-  in tenant DB -> insert `UserLogin` -> set `User` to Active.
-  A failure leaves the user Pending (cannot log in); retry or cleanup job resolves it.
+- **Creation order:** email free in `UserLogin`? -> next UserId -> insert `User`
+  (`IsActive = 0`) in tenant DB -> insert `UserLogin` -> set `User.IsActive = 1`.
+  A failure leaves the user inactive (cannot log in). A half-created user = `IsActive = 0`
+  with no `UserLogin` row; a retry or cleanup job resolves it.
+- The tenant always comes from the caller's token, never from the request body
+  (e.g. when an admin creates a user from the UI).
 
 ### Credentials (SQL servers and search clusters)
 
@@ -127,8 +134,8 @@ acme_v1 (index)            -> alias: acme
 - **Onboarding** needs a provisioning step: create DB, apply schema, enable CDC, create
   index and aliases, register in `TenantConfig`.
 - **CDC:** Debezium watches multiple databases; CDC is enabled per tenant DB.
-- **User creation spans two databases** (no shared transaction) -> Pending status plus
-  retry / cleanup handles partial failures.
+- **User creation spans two databases** (no shared transaction) -> the user stays inactive
+  until both inserts succeed; retry / cleanup handles partial failures.
 - **Accepted trade-off:** tenants on a server / cluster share one credential. Isolation
   relies on `TenantResolver`, alias-only access and leak tests, not on database or ES
   permissions.
