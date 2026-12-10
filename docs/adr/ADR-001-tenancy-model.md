@@ -70,7 +70,7 @@ UserLogin
 
 - Each tenant DB creates its own `UserId` (from a SEQUENCE).
 - Platform-wide id: `GlobalUserId = TenantId x 10,000,000,000 + UserId` (BIGINT).
-  Limits: UserId < 10^10 (CHECK constraint); TenantId <= 922,336 (system-wide limit due to stakeholders.typeKey in ADR-002).
+  Limits: UserId < 10^10 (CHECK constraint); TenantId <= 922,336 (system-wide limit due to stakeholders.typeKey in ADR-004).
 - Stored in both `UserLogin` and the tenant's `User` table, set once and never updated,
   so support can match logs, cache and DB rows with a plain query.
 - Built and split only by one helper (`UserKey`) in `/Core`.
@@ -97,7 +97,7 @@ UserLogin
 
 ### Elasticsearch: index per tenant
 
-- One index per tenant holding **all document types** (merged mapping, see ADR-002).
+- One index per tenant holding **all document types** (merged mapping, see ADR-004).
 - Versioned index behind an alias; filtered aliases per document type on `docTypeId`:
 
 ```
@@ -113,7 +113,7 @@ acme_v1 (index)            -> alias: acme
 - **Alias naming rule:** `{tenantAlias}_{lowercase(DocTypeKey)}s` (ES index and alias names
   must be lowercase), e.g. DocTypeKey `purchaseOrder` -> `acme_purchaseorders`. Aliases are
   created by the provisioning tool, not stored in the mapping file.
-- **Mapping file:** one template for all tenants, `es/tenant-template/index_v1.json` (ADR-002).
+- **Mapping file:** one template for all tenants, `es/tenant-template/index_v1.json` (ADR-004).
 - **Local settings (this project):** 1 primary shard, 0 replicas (single node), refresh
   interval 1 s (fits the p95 < 1 s sync target); refresh is turned off (`-1`) during the
   initial bulk load and restored afterwards.

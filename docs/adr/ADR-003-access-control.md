@@ -1,7 +1,7 @@
 # ADR-003: Access Control Model
 
 - **Status:** Accepted
-- **Date:** 2026-12-06 (proposed), 2026-12-07 (accepted), 2026-12-09, 2026-12-10 (updated)
+- **Date:** 2026-12-06 (proposed), 2026-12-07 (accepted), 2026-12-09, 2026-12-10 (updated; global search moved to ADR-004)
 - **Decider:** Manas Khande
 
 ## Context
@@ -196,55 +196,11 @@ Expression -> parse -> syntax tree -> Elasticsearch bool filter
   their own ES credential (read-only where possible), never exposed to users, and every run is
   written to the audit log.
 
-### Global search
+### Global search counts
 
-```
-User types "test"
-  -> ONE ES call on the tenant alias:
-       query:  multi_match on the boosted fields + allText
-       filter: the user's access filter (always)
-       aggs:   terms on document.docTypeId   (count per document type)
-  -> API turns docTypeIds into names from the cached master
-  -> UI: Purchase Orders (12) · Invoices (5) · Contracts (2)
-  -> click -> that type's landing page (same query on the filtered alias, e.g. acme_invoices)
-```
-
-- **Counts respect access.** The access filter is in the same query as the aggregation, so a
-  count never includes documents the user cannot open (a count of hidden documents is itself
-  a leak).
-- **Fields and boosts** are listed one by one (no wildcards) in a tenant table, cached per
-  tenant (`boosts:{tenantId}`, invalidated via CDC like the rules):
-
-```
-SearchFieldBoost        (tenant DB)
-  SearchFieldId  INT PK
-  FieldKey       ES field path, unique (e.g. 'document.documentName')
-  Boost          DECIMAL(6,2)
-  IsActive       BIT
-  CreatedOn, ModifiedOn
-```
-
-| Field | Boost |
-|---|---|
-| `document.documentCode` | 50 |
-| `document.documentName` | 50 |
-| `invoice.supplierInvoiceNumber` | 50 |
-| `goodsReceipt.deliveryNoteNumber` | 40 |
-| `requisition.justification` | 30 |
-| `requisition.lines.description` | 30 |
-| `purchaseOrder.lines.description` | 30 |
-| `goodsReceipt.lines.description` | 30 |
-| `invoice.lines.description` | 30 |
-| `document.creatorName` | 25 |
-| `document.supplier.name` | 25 |
-| `document.modifiedByName` | 10 |
-| `allText` (catch-all) | 1 |
-
-- The table is **owned by development teams** (changed through releases, not a tenant UI).
-  A row means "search this field": adding a field that holds hidden data would expose it
-  through search, so changes go through normal code review. There is no runtime check.
-- Boosts are query-time settings: changing them needs no reindex. Exact values are tuned later.
-- Default rows are seeded from the tenant template.
+Global search (ADR-004) returns a count per document type. The access filter is in **the same
+query** as the aggregation, so a count never includes documents the user cannot open (a count
+of hidden documents is itself a leak).
 
 ### Workflow data is not access control
 
@@ -285,7 +241,7 @@ manages the cache) are **two components inside one service**, not separate servi
 |---|---|
 | Elasticsearch document-level security | Paid feature; rules must stay in our own tested code |
 | Second rule compiler for SQL | Two implementations that must agree; detail pages belong to product teams and use the ES access check |
-| Storing descendants for upward visibility | Size and reindex churn on large trees (see ADR-002) |
+| Storing descendants for upward visibility | Size and reindex churn on large trees (see ADR-004) |
 | Up + Down as the default for every type | Widens access beyond need; upward visibility is a per-type exception |
 | Role -> activity mapping stored per user | Roles are only templates; activities alone decide access |
 | Separate query path for admins | Root-node grants reuse the same tested logic |
@@ -298,7 +254,6 @@ manages the cache) are **two components inside one service**, not separate servi
 | Rule engine and access control as separate services | Extra network calls and failure points for no benefit; two components in one service |
 | A "skip access" flag for internal callers | One wrong token or flag exposes everything; admin tools use a separate path instead |
 | Global search counts without the access filter | Counts would reveal that hidden documents exist |
-| Search boosts as a tenant-editable setting | Boost rows decide which fields are searched; kept with development teams |
 | Approvers / approval order in `document` | Workflow, differs per type and tenant; belongs to the type's own object |
 
 ## Consequences

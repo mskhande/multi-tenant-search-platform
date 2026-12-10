@@ -2,7 +2,7 @@
 
 > Paste this file at the start of any AI chat (Claude, Gemini, DeepSeek) before asking for help.
 > Update the "Plan & Progress" and "Session Log" sections at the end of every work session.
-> Design details live in `/docs/adr` (ADR-001 to ADR-003, Accepted). Read them before changing the design.
+> Design details live in `/docs/adr` (ADR-001 to ADR-004, Accepted). Read them before changing the design.
 
 ## 1. Project Summary
 **Name (working):** Multi-Tenant Search & Access Control Platform
@@ -71,7 +71,7 @@ Client → .NET Web API ──(writes)──> Tenant DB (one per tenant)
 - Accepted trade-off: one credential per server/cluster shared by its tenants.
   Future: per-tenant scoped ES API keys.
 
-**ADR-002 Document model & search index**
+**ADR-002 Document model**
 - Master tables: `DocumentType` (DocTypeId, **DocTypeKey** fixed technical key, DocTypeName display),
   global `Status` + `DocumentType_Status` (allowed statuses per type), `StakeholderType`,
   `Activity`, `UoM`, `Supplier` (IsActive), `Item` (CategoryId, UoMId, IsActive).
@@ -84,24 +84,9 @@ Client → .NET Web API ──(writes)──> Tenant DB (one per tenant)
   `RowVersion` (read with the data) is the ES external version. Enforced by one write path +
   build test + consistency checker. `ModifiedOn` (UTC, set by SQL) is for people.
 - Deleted documents are removed from ES (versioned delete).
-- **Search doc** (mapping: `es/tenant-template/index_v1.json`, 132 fields): `document` object
-  (platform-owned: common fields, supplier, stakeholders, trees, linkedDocuments) + one object
-  per type keyed by DocTypeKey (`purchaseOrder`, ...; team-owned: header, lines, clauses) +
-  `allText` (copy_to, opt-in). Full field names kept (`document.documentCode`).
-- **`dynamic: strict` everywhere.** Teams add fields by updating the mapping on purpose; a
-  rejected document is logged with the field name. No dynamic mapping, no type guessing.
-- Types: IDs `long`; money/qty `scaled_float` ×10000; business dates `yyyy-MM-dd`; names and
-  codes `text` + `.keyword` (codes with lowercase normalizer); view-only names `keyword`
-  `index:false`; stakeholders/lines/clauses plain `object` (no `nested`).
-- Stakeholders `[{ id, typeId, typeKey, name, typeName }]`; `typeKey = id × 1000 + typeId`
-  (TenantId ≤ 922,336). Names view-only, may go stale. ApprovalSequence not indexed.
-- Trees `{ mapped: [{id, name}], pathIds: [...] }`: ancestors + self as IDs, deduplicated,
-  ANY-match; no ancestor names, no descendants.
-- `linkedDocuments` IDs only, 1 level, on the referencing doc (like a SQL FK), also derived
-  from line links. DocTypeKeys: requisition, purchaseOrder, goodsReceipt, invoice, contract.
-- Derived fields: GR supplier from its PO; GR/Invoice line `item` (+ GR description) from the
-  PO line. **Touch rule extended: touch yourself and your dependents** in the same transaction.
-- Name-change rule: rename in SQL → CDC → update-by-query (except view-only names).
+
+- **Touch rule extended: touch yourself and your dependents** in the same transaction
+  (derived fields stay fresh atomically).
 
 **ADR-003 Access control**
 - Visibility only. Approval/amount limits belong to document workflows.
@@ -127,12 +112,33 @@ Client → .NET Web API ──(writes)──> Tenant DB (one per tenant)
 - Cache: `rules:{tenantId}` (TTL 60 min) + hash `dac:{tenantId}` → `{globalUserId}` (TTL 15 min);
   invalidated via CDC.
 - **No bypass in the API**; admin/ops tools use a separate path + credential, audited.
+- Global search counts always carry the access filter (details ADR-004).
+- Approval progress is workflow data: in the type's own object if a team needs it, not DAC.
+
+**ADR-004 Search index & global search** (split out of ADR-002/003 on Dec 10)
+- **Search doc** (mapping: `es/tenant-template/index_v1.json`, 132 fields): `document` object
+  (platform-owned: common fields, supplier, stakeholders, trees, linkedDocuments) + one object
+  per type keyed by DocTypeKey (`purchaseOrder`, ...; team-owned: header, lines, clauses) +
+  `allText` (copy_to, opt-in). Full field names kept (`document.documentCode`).
+- **`dynamic: strict` everywhere.** Teams add fields by updating the mapping on purpose; a
+  rejected document is logged with the field name. No dynamic mapping, no type guessing.
+- Types: IDs `long`; money/qty `scaled_float` ×10000; business dates `yyyy-MM-dd`; names and
+  codes `text` + `.keyword` (codes with lowercase normalizer); view-only names `keyword`
+  `index:false`; stakeholders/lines/clauses plain `object` (no `nested`).
+- Stakeholders `[{ id, typeId, typeKey, name, typeName }]`; `typeKey = id × 1000 + typeId`
+  (TenantId ≤ 922,336). Names view-only, may go stale. ApprovalSequence not indexed.
+- Trees `{ mapped: [{id, name}], pathIds: [...] }`: ancestors + self as IDs, deduplicated,
+  ANY-match; no ancestor names, no descendants.
+- `linkedDocuments` IDs only, 1 level, on the referencing doc (like a SQL FK), also derived
+  from line links. DocTypeKeys: requisition, purchaseOrder, goodsReceipt, invoice, contract.
+- Derived fields: GR supplier from its PO; GR/Invoice line `item` (+ GR description) from the
+  PO line, kept fresh by the touch-dependents rule (ADR-002).
+- Name-change rule: rename in SQL → CDC → update-by-query (except view-only names).
 - **Global search:** one ES call = multi_match on explicit boosted fields + `allText`, access
   filter always, terms agg on docTypeId for per-type counts (counts respect DAC). Boosts in
   `SearchFieldBoost` (tenant DB, dev-owned, cached `boosts:{tenantId}`, no wildcards):
   code/name/supplierInvoiceNumber 50, deliveryNoteNumber 40, justification + line descriptions 30,
   creatorName + supplier.name 25, modifiedByName 10, allText 1.
-- Approval progress is workflow data: in the type's own object if a team needs it, not DAC.
 
 ## 5. Planned Folder Structure
 ```
@@ -209,7 +215,7 @@ Client → .NET Web API ──(writes)──> Tenant DB (one per tenant)
       → full tenant schema: 37 tables, 1 sequence, 1 view, 3 triggers; 47 checks passing
 - [x] ADR-001/002/003 updated with the Dec 9 decisions
 - [x] ES mapping design (7 groups, 5 example docs) + `es/tenant-template/index_v1.json`
-- [x] ADR-001/002/003 updated with the Dec 10 mapping decisions
+- [x] ADR-001/002/003 updated with the Dec 10 mapping decisions; ADR-004 (search index + global search) split out
 - [ ] Remaining design: data generator, indexer flow (incl. transient vs permanent errors), search API shape
 - [ ] Reference data (doc types, statuses, allowed statuses, stakeholder types, activities, UoM,
       tree roots, sample rules)
@@ -269,7 +275,7 @@ per-tenant display names.
 ## 9. Session Log (newest first)
 | Date | What was done | Next step | Open issues |
 |---|---|---|---|
-| 2026-12-10 | ES mapping designed in 7 groups + 5 example documents (one per type) and committed as `es/tenant-template/index_v1.json` (132 fields): `document` object (platform) + per-type objects (teams) + opt-in `allText`; strict everywhere; scaled_float money; codes/names text+keyword; view-only stakeholder names; trees `{mapped, pathIds}`; derived fields + touch-dependents rule; global search with explicit boosts in `SearchFieldBoost` and DAC-filtered per-type counts; no API bypass; production replica/snapshot tiers documented. ADR-001/002/003 updated. Recalled interview stories: 5.5→7 mapping-type removal, dotted custom-attribute names, dynamic mapping at GEP | Data generator design | docTypeId long vs integer (ADR aligned to long); indexer error classification to discuss |
+| 2026-12-10 | ES mapping designed in 7 groups + 5 example documents (one per type) and committed as `es/tenant-template/index_v1.json` (132 fields): `document` object (platform) + per-type objects (teams) + opt-in `allText`; strict everywhere; scaled_float money; codes/names text+keyword; view-only stakeholder names; trees `{mapped, pathIds}`; derived fields + touch-dependents rule; global search with explicit boosts in `SearchFieldBoost` and DAC-filtered per-type counts; no API bypass; production replica/snapshot tiers documented. ADR-001/002/003 updated; ADR-004 split out (search index + global search). Recalled interview stories: 5.5→7 mapping-type removal, dotted custom-attribute names, dynamic mapping at GEP | Data generator design | docTypeId long vs integer (ADR aligned to long); indexer error classification to discuss |
 | 2026-12-09 | Full tenant SQL schema done. 003_users_access with a redesigned rule engine (priority rules + ShouldHave/MustNotHave activity conditions, optional default, RuleAttribute UserRef/Tree/FixedValue, row-based DocumentTypeSetting tree-only via composite FK, readable view) + 17 checks; UserLogin Status→IsActive migration; 004 Document + links and 005 five doc types (header composite key, DocumentSubType, LineId, DATE business dates, LineNumber) + 15 checks; ADR-001/002/003 updated | ES mapping design + data generator design | none |
 | 2026-12-08 | First code. TenantConfig schema + 8 PASS/FAIL safeguard checks; Tenant_Acme created (SIMPLE recovery, snapshot reads); template 001_masters (DocTypeKey in DB, global Status + DocumentType_Status, Supplier/Item IsActive, UoM master) and 002_trees (one root, no self-parent, loop-prevention triggers as a deliberate exception) + 7 tree checks; .gitattributes; ADR-001/002 updated. ~9 commits pushed | Session 1: ES mapping design → 003_users_access | none |
 | 2026-12-07 | Reviewed and accepted ADR-001 to 003 (committed + pushed). Key changes: GlobalUserId (TenantId×10^10+UserId), DbServer/SearchCluster tables with AES-GCM encrypted passwords, touch rule + RowVersion as ES version, stakeholderTypeKey, linkedDocuments, creatorName indexed, deleted docs removed from ES, single root per tree, rules ES-only (no SQL compiler), platform boundary, CustomRuleAttribute, user status handling, TTLs 60/15 min | Update context files; SQL scripts for TenantConfig | ADR-001 TenantId limit line; .gitattributes |
