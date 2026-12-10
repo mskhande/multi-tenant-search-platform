@@ -1,0 +1,711 @@
+{
+  "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0,
+    "refresh_interval": "1s",
+    "analysis": {
+      "normalizer": {
+        "lowercase_norm": {
+          "type": "custom",
+          "filter": [
+            "lowercase"
+          ]
+        }
+      }
+    }
+  },
+  "mappings": {
+    "dynamic": "strict",
+    "properties": {
+      "allText": {
+        "type": "text"
+      },
+      "document": {
+        "properties": {
+          "documentId": {
+            "type": "long"
+          },
+          "documentCode": {
+            "type": "text",
+            "copy_to": "allText",
+            "fields": {
+              "keyword": {
+                "type": "keyword",
+                "normalizer": "lowercase_norm"
+              }
+            }
+          },
+          "docTypeId": {
+            "type": "long"
+          },
+          "documentName": {
+            "type": "text",
+            "copy_to": "allText",
+            "fields": {
+              "keyword": {
+                "type": "keyword",
+                "ignore_above": 512
+              }
+            }
+          },
+          "statusId": {
+            "type": "long"
+          },
+          "statusName": {
+            "type": "text",
+            "copy_to": "allText",
+            "fields": {
+              "keyword": {
+                "type": "keyword",
+                "ignore_above": 256
+              }
+            }
+          },
+          "subTypeId": {
+            "type": "long"
+          },
+          "subTypeName": {
+            "type": "text",
+            "copy_to": "allText",
+            "fields": {
+              "keyword": {
+                "type": "keyword",
+                "ignore_above": 256
+              }
+            }
+          },
+          "creatorId": {
+            "type": "long"
+          },
+          "creatorName": {
+            "type": "text",
+            "copy_to": "allText",
+            "fields": {
+              "keyword": {
+                "type": "keyword",
+                "ignore_above": 256
+              }
+            }
+          },
+          "modifiedBy": {
+            "type": "long"
+          },
+          "modifiedByName": {
+            "type": "text",
+            "copy_to": "allText",
+            "fields": {
+              "keyword": {
+                "type": "keyword",
+                "ignore_above": 256
+              }
+            }
+          },
+          "currency": {
+            "type": "keyword",
+            "copy_to": "allText"
+          },
+          "totalAmount": {
+            "type": "scaled_float",
+            "scaling_factor": 10000
+          },
+          "revisionNo": {
+            "type": "integer"
+          },
+          "createdOn": {
+            "type": "date"
+          },
+          "modifiedOn": {
+            "type": "date"
+          },
+          "supplier": {
+            "properties": {
+              "id": {
+                "type": "long"
+              },
+              "name": {
+                "type": "text",
+                "copy_to": "allText",
+                "fields": {
+                  "keyword": {
+                    "type": "keyword",
+                    "ignore_above": 256
+                  }
+                }
+              }
+            }
+          },
+          "stakeholders": {
+            "properties": {
+              "id": {
+                "type": "long"
+              },
+              "typeId": {
+                "type": "long"
+              },
+              "typeKey": {
+                "type": "long"
+              },
+              "name": {
+                "type": "keyword",
+                "index": false,
+                "doc_values": false
+              },
+              "typeName": {
+                "type": "keyword",
+                "index": false,
+                "doc_values": false
+              }
+            }
+          },
+          "category": {
+            "properties": {
+              "mapped": {
+                "properties": {
+                  "id": {
+                    "type": "long"
+                  },
+                  "name": {
+                    "type": "text",
+                    "copy_to": "allText",
+                    "fields": {
+                      "keyword": {
+                        "type": "keyword",
+                        "ignore_above": 256
+                      }
+                    }
+                  }
+                }
+              },
+              "pathIds": {
+                "type": "long"
+              }
+            }
+          },
+          "organisation": {
+            "properties": {
+              "mapped": {
+                "properties": {
+                  "id": {
+                    "type": "long"
+                  },
+                  "name": {
+                    "type": "text",
+                    "copy_to": "allText",
+                    "fields": {
+                      "keyword": {
+                        "type": "keyword",
+                        "ignore_above": 256
+                      }
+                    }
+                  }
+                }
+              },
+              "pathIds": {
+                "type": "long"
+              }
+            }
+          },
+          "region": {
+            "properties": {
+              "mapped": {
+                "properties": {
+                  "id": {
+                    "type": "long"
+                  },
+                  "name": {
+                    "type": "text",
+                    "copy_to": "allText",
+                    "fields": {
+                      "keyword": {
+                        "type": "keyword",
+                        "ignore_above": 256
+                      }
+                    }
+                  }
+                }
+              },
+              "pathIds": {
+                "type": "long"
+              }
+            }
+          },
+          "linkedDocuments": {
+            "properties": {
+              "requisition": {
+                "type": "long"
+              },
+              "purchaseOrder": {
+                "type": "long"
+              },
+              "goodsReceipt": {
+                "type": "long"
+              },
+              "invoice": {
+                "type": "long"
+              },
+              "contract": {
+                "type": "long"
+              }
+            }
+          }
+        }
+      },
+      "requisition": {
+        "properties": {
+          "requester": {
+            "properties": {
+              "id": {
+                "type": "long"
+              },
+              "name": {
+                "type": "keyword",
+                "index": false,
+                "doc_values": false
+              }
+            }
+          },
+          "requiredByDate": {
+            "type": "date",
+            "format": "yyyy-MM-dd"
+          },
+          "justification": {
+            "type": "text",
+            "copy_to": "allText"
+          },
+          "budgetCheckStatus": {
+            "type": "byte"
+          },
+          "lines": {
+            "properties": {
+              "lineId": {
+                "type": "long"
+              },
+              "lineNumber": {
+                "type": "short"
+              },
+              "item": {
+                "properties": {
+                  "id": {
+                    "type": "long"
+                  },
+                  "name": {
+                    "type": "text",
+                    "copy_to": "allText",
+                    "fields": {
+                      "keyword": {
+                        "type": "keyword",
+                        "ignore_above": 256
+                      }
+                    }
+                  }
+                }
+              },
+              "description": {
+                "type": "text",
+                "copy_to": "allText"
+              },
+              "categoryId": {
+                "type": "long"
+              },
+              "quantity": {
+                "type": "scaled_float",
+                "scaling_factor": 10000
+              },
+              "uomId": {
+                "type": "long"
+              },
+              "estimatedUnitPrice": {
+                "type": "scaled_float",
+                "scaling_factor": 10000
+              },
+              "lineAmount": {
+                "type": "scaled_float",
+                "scaling_factor": 10000
+              },
+              "suggestedSupplierId": {
+                "type": "long"
+              },
+              "orderedQuantity": {
+                "type": "scaled_float",
+                "scaling_factor": 10000
+              },
+              "conversionStatus": {
+                "type": "byte"
+              }
+            }
+          }
+        }
+      },
+      "contract": {
+        "properties": {
+          "startDate": {
+            "type": "date",
+            "format": "yyyy-MM-dd"
+          },
+          "endDate": {
+            "type": "date",
+            "format": "yyyy-MM-dd"
+          },
+          "autoRenew": {
+            "type": "boolean"
+          },
+          "noticePeriodDays": {
+            "type": "short"
+          },
+          "paymentTerms": {
+            "type": "keyword",
+            "normalizer": "lowercase_norm"
+          },
+          "spendToDate": {
+            "type": "scaled_float",
+            "scaling_factor": 10000
+          },
+          "lines": {
+            "properties": {
+              "lineId": {
+                "type": "long"
+              },
+              "lineNumber": {
+                "type": "short"
+              },
+              "item": {
+                "properties": {
+                  "id": {
+                    "type": "long"
+                  },
+                  "name": {
+                    "type": "text",
+                    "copy_to": "allText",
+                    "fields": {
+                      "keyword": {
+                        "type": "keyword",
+                        "ignore_above": 256
+                      }
+                    }
+                  }
+                }
+              },
+              "categoryId": {
+                "type": "long"
+              },
+              "agreedUnitPrice": {
+                "type": "scaled_float",
+                "scaling_factor": 10000
+              },
+              "uomId": {
+                "type": "long"
+              },
+              "minQuantity": {
+                "type": "scaled_float",
+                "scaling_factor": 10000
+              },
+              "maxQuantity": {
+                "type": "scaled_float",
+                "scaling_factor": 10000
+              },
+              "validFrom": {
+                "type": "date",
+                "format": "yyyy-MM-dd"
+              },
+              "validTo": {
+                "type": "date",
+                "format": "yyyy-MM-dd"
+              }
+            }
+          },
+          "clauses": {
+            "properties": {
+              "clauseId": {
+                "type": "long"
+              },
+              "clauseCode": {
+                "type": "text",
+                "copy_to": "allText",
+                "fields": {
+                  "keyword": {
+                    "type": "keyword",
+                    "normalizer": "lowercase_norm"
+                  }
+                }
+              },
+              "title": {
+                "type": "text",
+                "copy_to": "allText"
+              },
+              "clauseText": {
+                "type": "text"
+              }
+            }
+          }
+        }
+      },
+      "purchaseOrder": {
+        "properties": {
+          "orderDate": {
+            "type": "date",
+            "format": "yyyy-MM-dd"
+          },
+          "requiredByDate": {
+            "type": "date",
+            "format": "yyyy-MM-dd"
+          },
+          "paymentTerms": {
+            "type": "keyword",
+            "normalizer": "lowercase_norm"
+          },
+          "subTotal": {
+            "type": "scaled_float",
+            "scaling_factor": 10000
+          },
+          "taxAmount": {
+            "type": "scaled_float",
+            "scaling_factor": 10000
+          },
+          "lines": {
+            "properties": {
+              "lineId": {
+                "type": "long"
+              },
+              "lineNumber": {
+                "type": "short"
+              },
+              "requisitionLineId": {
+                "type": "long"
+              },
+              "contractLineId": {
+                "type": "long"
+              },
+              "item": {
+                "properties": {
+                  "id": {
+                    "type": "long"
+                  },
+                  "name": {
+                    "type": "text",
+                    "copy_to": "allText",
+                    "fields": {
+                      "keyword": {
+                        "type": "keyword",
+                        "ignore_above": 256
+                      }
+                    }
+                  }
+                }
+              },
+              "description": {
+                "type": "text",
+                "copy_to": "allText"
+              },
+              "categoryId": {
+                "type": "long"
+              },
+              "quantity": {
+                "type": "scaled_float",
+                "scaling_factor": 10000
+              },
+              "uomId": {
+                "type": "long"
+              },
+              "unitPrice": {
+                "type": "scaled_float",
+                "scaling_factor": 10000
+              },
+              "lineAmount": {
+                "type": "scaled_float",
+                "scaling_factor": 10000
+              },
+              "receivedQuantity": {
+                "type": "scaled_float",
+                "scaling_factor": 10000
+              },
+              "invoicedQuantity": {
+                "type": "scaled_float",
+                "scaling_factor": 10000
+              },
+              "lineStatus": {
+                "type": "byte"
+              }
+            }
+          }
+        }
+      },
+      "goodsReceipt": {
+        "properties": {
+          "receiptDate": {
+            "type": "date",
+            "format": "yyyy-MM-dd"
+          },
+          "receivedBy": {
+            "properties": {
+              "id": {
+                "type": "long"
+              },
+              "name": {
+                "type": "keyword",
+                "index": false,
+                "doc_values": false
+              }
+            }
+          },
+          "deliveryNoteNumber": {
+            "type": "text",
+            "copy_to": "allText",
+            "fields": {
+              "keyword": {
+                "type": "keyword",
+                "normalizer": "lowercase_norm"
+              }
+            }
+          },
+          "lines": {
+            "properties": {
+              "lineId": {
+                "type": "long"
+              },
+              "lineNumber": {
+                "type": "short"
+              },
+              "orderLineId": {
+                "type": "long"
+              },
+              "item": {
+                "properties": {
+                  "id": {
+                    "type": "long"
+                  },
+                  "name": {
+                    "type": "text",
+                    "copy_to": "allText",
+                    "fields": {
+                      "keyword": {
+                        "type": "keyword",
+                        "ignore_above": 256
+                      }
+                    }
+                  }
+                }
+              },
+              "description": {
+                "type": "text",
+                "copy_to": "allText"
+              },
+              "receivedQuantity": {
+                "type": "scaled_float",
+                "scaling_factor": 10000
+              },
+              "acceptedQuantity": {
+                "type": "scaled_float",
+                "scaling_factor": 10000
+              },
+              "rejectedQuantity": {
+                "type": "scaled_float",
+                "scaling_factor": 10000
+              },
+              "rejectionReason": {
+                "type": "text",
+                "copy_to": "allText"
+              }
+            }
+          }
+        }
+      },
+      "invoice": {
+        "properties": {
+          "supplierInvoiceNumber": {
+            "type": "text",
+            "copy_to": "allText",
+            "fields": {
+              "keyword": {
+                "type": "keyword",
+                "normalizer": "lowercase_norm"
+              }
+            }
+          },
+          "invoiceDate": {
+            "type": "date",
+            "format": "yyyy-MM-dd"
+          },
+          "dueDate": {
+            "type": "date",
+            "format": "yyyy-MM-dd"
+          },
+          "subTotal": {
+            "type": "scaled_float",
+            "scaling_factor": 10000
+          },
+          "taxAmount": {
+            "type": "scaled_float",
+            "scaling_factor": 10000
+          },
+          "matchStatus": {
+            "type": "byte"
+          },
+          "paymentStatus": {
+            "type": "byte"
+          },
+          "lines": {
+            "properties": {
+              "lineId": {
+                "type": "long"
+              },
+              "lineNumber": {
+                "type": "short"
+              },
+              "orderLineId": {
+                "type": "long"
+              },
+              "item": {
+                "properties": {
+                  "id": {
+                    "type": "long"
+                  },
+                  "name": {
+                    "type": "text",
+                    "copy_to": "allText",
+                    "fields": {
+                      "keyword": {
+                        "type": "keyword",
+                        "ignore_above": 256
+                      }
+                    }
+                  }
+                }
+              },
+              "description": {
+                "type": "text",
+                "copy_to": "allText"
+              },
+              "quantity": {
+                "type": "scaled_float",
+                "scaling_factor": 10000
+              },
+              "unitPrice": {
+                "type": "scaled_float",
+                "scaling_factor": 10000
+              },
+              "lineAmount": {
+                "type": "scaled_float",
+                "scaling_factor": 10000
+              },
+              "taxAmount": {
+                "type": "scaled_float",
+                "scaling_factor": 10000
+              },
+              "matchStatus": {
+                "type": "byte"
+              },
+              "quantityVariance": {
+                "type": "scaled_float",
+                "scaling_factor": 10000
+              },
+              "priceVariance": {
+                "type": "scaled_float",
+                "scaling_factor": 10000
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
