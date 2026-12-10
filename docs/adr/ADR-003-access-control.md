@@ -1,7 +1,7 @@
 # ADR-003: Access Control Model
 
 - **Status:** Accepted
-- **Date:** 2026-12-06 (proposed), 2026-12-07 (accepted), 2026-12-09 (updated)
+- **Date:** 2026-12-06 (proposed), 2026-12-07 (accepted), 2026-12-09, 2026-12-10 (updated)
 - **Decider:** Manas Khande
 
 ## Context
@@ -43,7 +43,7 @@ User_Region           GlobalUserId, RegionId            PK (both)
 ```
 
 - All user references use the **GlobalUserId** (ADR-001), the same value stored in ES
-  (`creatorId`, `stakeholders.stakeholderId`).
+  (`document.creatorId`, `document.stakeholders.id`).
 - `IsActive` is the only user state the platform cares about (can the user log in and see
   data?). HR / business states (onboarding, on leave, ...) are the tenant's own concern and
   are not modelled. A new user starts at `IsActive = 0` until creation completes (ADR-001).
@@ -68,10 +68,10 @@ RuleAttribute
 
 | Token | Kind | EsField | Compared with |
 |---|---|---|---|
-| Creator | UserRef | `creatorId` | the user's GlobalUserId |
-| Stakeholder | UserRef | `stakeholders.stakeholderId` | the user's GlobalUserId |
-| Cat / Org / Reg | Tree | `category` / `org` / `region` | the user's grants + direction |
-| e.g. NotConfidential | FixedValue | `custom.isConfidential` | `== false` |
+| Creator | UserRef | `document.creatorId` | the user's GlobalUserId |
+| Stakeholder | UserRef | `document.stakeholders.id` | the user's GlobalUserId |
+| Cat / Org / Reg | Tree | `document.category` / `document.organisation` / `document.region` | the user's grants + direction |
+| e.g. NotConfidential | FixedValue | e.g. `contract.isConfidential` (a field in the product team's own object) | `== false` |
 
 - **UserRef:** the field equals the current user's GlobalUserId.
 - **Tree:** the user's grants, with the Down / Both direction from `DocumentTypeSetting`.
@@ -134,15 +134,15 @@ DocumentTypeSetting        (one row per document type and Tree attribute)
 - A missing row means **Down** (the narrower option).
 
 Evaluation for one tree (Region shown):
-- **Down:** `region.path.id` contains any of the user's grants
-- **Both:** Down **OR** `region.mapped.id` contains any ancestor of the user's grants
+- **Down:** `document.region.pathIds` contains any of the user's grants
+- **Both:** Down **OR** `document.region.mapped.id` contains any ancestor of the user's grants
 
-Ancestors are matched against `mapped` (where the document is tagged), not `path`.
+Ancestors are matched against `mapped` (where the document is tagged), not `pathIds`.
 Otherwise a Mumbai user would see Delhi documents through their shared ancestors.
 
 Example tree `Asia(1) > India(2) > Mumbai(3), Delhi(4)`, user granted Mumbai, direction Both:
 
-| Document | mapped | path | Down: 3 in path? | Up: 2 or 1 in mapped? | Visible |
+| Document | mapped | pathIds | Down: 3 in pathIds? | Up: 2 or 1 in mapped? | Visible |
 |---|---|---|---|---|---|
 | Mumbai | [3] | [1,2,3] | yes | no | yes |
 | Asia | [1] | [1] | no | yes | yes |
@@ -189,6 +189,69 @@ Expression -> parse -> syntax tree -> Elasticsearch bool filter
 - **Right after creation:** the access check is skipped for the creator (the document may not
   be indexed yet; the save response returns the saved document).
 - The central query builder is the only code that builds access filters or ES queries.
+- **No bypass in the API.** Every search API query carries the access filter; there is no
+  "skip access" flag or privileged path (a generic token with a privileged path is the incident
+  described in Context). Tenant admins go through the same filter with grants on the three
+  roots. Operations / routine jobs that need unfiltered data use separate admin tools with
+  their own ES credential (read-only where possible), never exposed to users, and every run is
+  written to the audit log.
+
+### Global search
+
+```
+User types "test"
+  -> ONE ES call on the tenant alias:
+       query:  multi_match on the boosted fields + allText
+       filter: the user's access filter (always)
+       aggs:   terms on document.docTypeId   (count per document type)
+  -> API turns docTypeIds into names from the cached master
+  -> UI: Purchase Orders (12) · Invoices (5) · Contracts (2)
+  -> click -> that type's landing page (same query on the filtered alias, e.g. acme_invoices)
+```
+
+- **Counts respect access.** The access filter is in the same query as the aggregation, so a
+  count never includes documents the user cannot open (a count of hidden documents is itself
+  a leak).
+- **Fields and boosts** are listed one by one (no wildcards) in a tenant table, cached per
+  tenant (`boosts:{tenantId}`, invalidated via CDC like the rules):
+
+```
+SearchFieldBoost        (tenant DB)
+  SearchFieldId  INT PK
+  FieldKey       ES field path, unique (e.g. 'document.documentName')
+  Boost          DECIMAL(6,2)
+  IsActive       BIT
+  CreatedOn, ModifiedOn
+```
+
+| Field | Boost |
+|---|---|
+| `document.documentCode` | 50 |
+| `document.documentName` | 50 |
+| `invoice.supplierInvoiceNumber` | 50 |
+| `goodsReceipt.deliveryNoteNumber` | 40 |
+| `requisition.justification` | 30 |
+| `requisition.lines.description` | 30 |
+| `purchaseOrder.lines.description` | 30 |
+| `goodsReceipt.lines.description` | 30 |
+| `invoice.lines.description` | 30 |
+| `document.creatorName` | 25 |
+| `document.supplier.name` | 25 |
+| `document.modifiedByName` | 10 |
+| `allText` (catch-all) | 1 |
+
+- The table is **owned by development teams** (changed through releases, not a tenant UI).
+  A row means "search this field": adding a field that holds hidden data would expose it
+  through search, so changes go through normal code review. There is no runtime check.
+- Boosts are query-time settings: changing them needs no reindex. Exact values are tuned later.
+- Default rows are seeded from the tenant template.
+
+### Workflow data is not access control
+
+- Approval progress (e.g. `approvalPendingStakeholderIds`, "waiting for my approval") belongs
+  to the product team's workflow. If a team wants it searchable, it goes in **that type's own
+  object** (approval processes differ per document type and per tenant), not in `document`,
+  and it is not a rule attribute. The platform does not build it.
 
 ### Service and caching (one service, two cache levels, Redis)
 
@@ -233,6 +296,10 @@ manages the cache) are **two components inside one service**, not separate servi
 | One direction column per tree | A new tree would need a schema change; rows per tree attribute instead |
 | Permissions inside the login token | Can be stale or wrong and get trusted blindly (generic-token incident) |
 | Rule engine and access control as separate services | Extra network calls and failure points for no benefit; two components in one service |
+| A "skip access" flag for internal callers | One wrong token or flag exposes everything; admin tools use a separate path instead |
+| Global search counts without the access filter | Counts would reveal that hidden documents exist |
+| Search boosts as a tenant-editable setting | Boost rows decide which fields are searched; kept with development teams |
+| Approvers / approval order in `document` | Workflow, differs per type and tenant; belongs to the type's own object |
 
 ## Consequences
 
@@ -261,9 +328,10 @@ manages the cache) are **two components inside one service**, not separate servi
 - Rules are applied in priority order (first match wins)
 - Deactivated user is denied on the next request
 - A second root node is rejected by the database
+- Global search counts per document type include only documents the user can see
 
 **Index consistency checker:** periodically samples documents and compares SQL with ES.
-It checks that every `mapped.id` appears in `path.id`, that no configured dimension is empty,
+It checks that every `mapped.id` appears in `pathIds`, that no configured dimension is empty,
 and that deleted documents are absent, and re-queues mismatches before users notice.
 
 **Audit:** every change to rules, conditions, rule attributes, settings, activities, grants
@@ -274,5 +342,5 @@ and user IsActive is written to the MongoDB audit log.
 ## Future Work
 - "Why can I see this?" explanation per search result (which part of the rule matched).
 - Rule-level direction override (e.g. `Reg:Both` in an expression) if a tenant needs it per activity.
-- Type-specific stakeholder rules (e.g. `Stakeholder:Approver` via `stakeholderTypeKey`).
+- Type-specific stakeholder rules (e.g. `Stakeholder:Approver` via `document.stakeholders.typeKey`).
 - A demo custom rule attribute (e.g. `Reviewer`, or a FixedValue filter).

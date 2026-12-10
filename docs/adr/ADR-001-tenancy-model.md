@@ -1,7 +1,7 @@
 # ADR-001: Tenancy Model
 
 - **Status:** Accepted
-- **Date:** 2026-12-06 (proposed), 2026-12-07 (accepted), 2026-12-09 (updated)
+- **Date:** 2026-12-06 (proposed), 2026-12-07 (accepted), 2026-12-09, 2026-12-10 (updated)
 - **Decider:** Manas Khande
 
 ## Context
@@ -63,13 +63,14 @@ UserLogin
 - Search connection details live in `SearchCluster`; many tenants share a cluster. A heavy
   tenant moves to a dedicated cluster by changing `SearchClusterId` (config only, no code).
   The same applies to SQL via `DbServerId`.
-- Per-tenant search tuning, if built, gets its own table joined on `TenantId`.
+- Per-tenant search tuning lives in the tenant's own database (e.g. `SearchFieldBoost`,
+  ADR-003), not in `TenantConfig`.
 
 ### User identity: GlobalUserId
 
 - Each tenant DB creates its own `UserId` (from a SEQUENCE).
 - Platform-wide id: `GlobalUserId = TenantId x 10,000,000,000 + UserId` (BIGINT).
-  Limits: UserId < 10^10 (CHECK constraint); TenantId <= 922,336 (system-wide limit due to stakeholderTypeKey in ADR-002).
+  Limits: UserId < 10^10 (CHECK constraint); TenantId <= 922,336 (system-wide limit due to stakeholders.typeKey in ADR-002).
 - Stored in both `UserLogin` and the tenant's `User` table, set once and never updated,
   so support can match logs, cache and DB rows with a plain query.
 - Built and split only by one helper (`UserKey`) in `/Core`.
@@ -109,6 +110,37 @@ acme_v1 (index)            -> alias: acme
 ```
 
 - Index count = tenant count, not tenants x document types.
+- **Alias naming rule:** `{tenantAlias}_{lowercase(DocTypeKey)}s` (ES index and alias names
+  must be lowercase), e.g. DocTypeKey `purchaseOrder` -> `acme_purchaseorders`. Aliases are
+  created by the provisioning tool, not stored in the mapping file.
+- **Mapping file:** one template for all tenants, `es/tenant-template/index_v1.json` (ADR-002).
+- **Local settings (this project):** 1 primary shard, 0 replicas (single node), refresh
+  interval 1 s (fits the p95 < 1 s sync target); refresh is turned off (`-1`) during the
+  initial bulk load and restored afterwards.
+- **Changes that need a new index** (more shards, analyzer or field-type changes): create
+  `acme_v2` beside `acme_v1` -> bulk load from SQL or `_reindex` -> replay changes made since
+  the load started (RowVersion makes replays safe) -> verify -> swap `acme` **and all filtered
+  aliases** in one atomic `_aliases` call -> keep `v1` for rollback for a few days, then delete.
+
+### Production deployment (documented, not built in this project)
+
+| Tier | Cluster | Shards / replicas | Snapshots |
+|---|---|---|---|
+| Regular tenants | Shared | 1 / 1 | Daily |
+| Critical / high-transaction tenants | Dedicated, 3+ nodes across availability zones (shard allocation awareness) | 1 / 2 | Hourly |
+
+- 1 primary shard per tenant by default (Elastic's general guidance: about 10-50 GB per
+  shard); a growing tenant moves to a new index with more shards (above).
+- Replicas give **high availability** (node loss); **snapshots** give disaster recovery
+  (region loss, bad writes, bulk deletes). Replicas copy a mistake instantly; snapshots do not.
+- Snapshots go to blob storage **in another region**, 30-day retention, managed by Snapshot
+  Lifecycle Management. ES snapshots are incremental in storage and complete when restored.
+- Index per tenant allows restoring **one tenant** without touching others.
+- **Recovery:** restore the latest snapshot -> replay changes since the snapshot from SQL /
+  CDC (RowVersion rejects older versions). Deletes are replayed too, because documents are
+  soft-deleted (`IsDeleted = 1` touches the `Document` row). The consistency checker is the
+  final safety net.
+- Restores are tested regularly.
 
 ## Options Considered
 
