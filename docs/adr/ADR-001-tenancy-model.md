@@ -1,7 +1,7 @@
 # ADR-001: Tenancy Model
 
 - **Status:** Accepted
-- **Date:** 2026-12-06 (proposed), 2026-12-07 (accepted), 2026-12-09, 2026-12-10 (updated), 2026-12-11 (reference fix, dev-only login)
+- **Date:** 2026-12-06 (proposed), 2026-12-07 (accepted), 2026-12-09, 2026-12-10 (updated), 2026-12-11 (reference fix, dev-only login), 2026-12-12 (alias helper, test tenants, generator safety)
 - **Decider:** Manas Khande
 
 ## Context
@@ -112,7 +112,10 @@ acme_v1 (index)            -> alias: acme
 - Index count = tenant count, not tenants x document types.
 - **Alias naming rule:** `{tenantAlias}_{lowercase(DocTypeKey)}s` (ES index and alias names
   must be lowercase), e.g. DocTypeKey `purchaseOrder` -> `acme_purchaseorders`. Aliases are
-  created by the provisioning tool, not stored in the mapping file.
+  created by the provisioning tool, not stored in the mapping file. One helper in `/Core`
+  (e.g. `SearchNames.DocTypeAlias("acme", "purchaseOrder")` -> `acme_purchaseorders`) builds
+  every alias name; the provisioning tool (create) and the query builder (query) both use it, so
+  they can never disagree. Field names (`linkedDocuments.purchaseOrder`) use the key as is.
 - **Mapping file:** one template for all tenants, `es/tenant-template/index_v1.json` (ADR-004).
 - **Local settings (this project):** 1 primary shard, 0 replicas (single node), refresh
   interval 1 s (fits the p95 < 1 s sync target); refresh is turned off (`-1`) during the
@@ -141,6 +144,18 @@ acme_v1 (index)            -> alias: acme
   soft-deleted (`IsDeleted = 1` touches the `Document` row). The consistency checker is the
   final safety net.
 - Restores are tested regularly.
+
+**Test data in production:** real tenants never hold test data. QA sanity and leak tests run in
+one or two dedicated **test tenants**, created by the data generator (planted `ZZ-Test` data,
+`docs/test-data.md`). Generator safety:
+- **Built in this project:** an explicit `--tenant` (exact `==` match on the name, no default)
+  that must be in the generator's allow-list of test tenants; the first load runs only on a
+  tenant with no users and no documents (fixed IDs need an empty database). QA's own data,
+  created later through the application, is never wiped: the generator runs once per tenant.
+- **Production (documented, not built):** the allow-list file is owned by senior DevOps engineers
+  (CODEOWNERS, protected branch); the generator runs on shared environments only through the
+  DevOps pipeline with its own credential, never with a person's credentials; every run is
+  audited. Developers read and run it locally against local databases only.
 
 ## Options Considered
 

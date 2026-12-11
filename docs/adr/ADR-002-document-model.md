@@ -1,7 +1,7 @@
 # ADR-002: Document Model and Search Index Design
 
 - **Status:** Accepted
-- **Date:** 2026-12-06 (proposed), 2026-12-07 (accepted), 2026-12-09, 2026-12-10 (updated; search index moved to ADR-004), 2026-12-11 (data generator exception, technical root, currency)
+- **Date:** 2026-12-06 (proposed), 2026-12-07 (accepted), 2026-12-09, 2026-12-10 (updated; search index moved to ADR-004), 2026-12-11 (data generator exception, technical root, currency), 2026-12-12 (reference data, tenant settings, document numbering)
 - **Decider:** Manas Khande
 
 ## Context
@@ -39,19 +39,26 @@ DocumentType
                              object and linkedDocuments keys; alias names use the lowercase form).
                              Cached by code.
   DocTypeName                display name only (can be renamed, e.g. "PO")
+                             Code prefixes are NOT here: see DocumentNumbering (a tenant setting).
 
 Status                       one global, document-type-agnostic list
-  StatusId        TINYINT PK   1 Draft, 2 Submitted, 3 Approved, ...
+  StatusId        TINYINT PK   1 Draft, 2 Submitted, 3 Approved, 4 Rejected, 5 Sent to Supplier,
+                               6 Partially Received, 7 Received, 8 Closed, 9 Cancelled,
+                               10 Active, 11 Expired
   Name                       display name only
                              Same meaning = same ID, so "all Approved documents" is one filter.
 
 DocumentType_Status          which statuses each document type allows (configuration data)
   DocTypeId       INT FK -> DocumentType
   StatusId        TINYINT FK -> Status
-  PK (DocTypeId, StatusId)   e.g. a PO can be Approved but never Paid
+  PK (DocTypeId, StatusId)   e.g. a PO can be Approved but never Expired (31 rows)
+                             Payment is not a document status: invoices track it in
+                             PaymentStatus (workflow field). A goods receipt uses Received
+                             (same meaning as on a PO: the goods arrived).
 
 StakeholderType
-  StakeholderTypeId TINYINT PK   1 Requester, 2 Approver, 3 Buyer, ...
+  StakeholderTypeId TINYINT PK   1 Requester, 2 Approver, 3 Buyer, 4 Receiver, 5 AP Clerk,
+                                 6 Contract Owner, 7 Observer, 8 On Behalf Of
   Name                           display name only
 
 Supplier
@@ -59,8 +66,9 @@ Supplier
   Name                       indexed as supplier.name; not unique (e.g. per branch)
   IsActive        BIT        0 = not usable on new documents
 
-UoM                          unit of measure, defined per tenant
-  UoMId           TINYINT PK   1 EA, 2 BOX, 3 L, ...
+UoM                          unit of measure, defined per tenant (seeded defaults)
+  UoMId           TINYINT PK   1-100 template defaults (EA, BOX, PK, SET, KG, L, M, HR, MON, LIC),
+                               101-255 the tenant's own
   Code                       display only (EA, BOX, L)
   Name
 
@@ -92,6 +100,33 @@ IDs for now; an Address table is future work.
 
 Three separate tree tables (not one table with a tree type) so a foreign key can never point
 to the wrong tree.
+
+### Reference data and tenant settings
+
+Filled by `007_reference_data.sql` (template, same script for every tenant):
+- **Pure reference** (same in every tenant, never changed by a tenant): DocumentType, Status,
+  DocumentType_Status, StakeholderType, Activity, built-in RuleAttribute rows.
+- **Seeded defaults** (every tenant starts with them and may change its own copy later; one
+  database per tenant, so no TenantId column is needed): UoM, tree roots, DocumentTypeSetting,
+  AccessRule + conditions, DocumentNumbering, SearchFieldBoost.
+- The script only inserts missing rows and never updates existing ones, so a tenant's changes
+  survive a re-run. Where a tenant may add rows, the template keeps a reserved ID range
+  (e.g. UoMId 1-100) so a future default never collides with a tenant's own row.
+- Business data (users, suppliers, items, tree content, documents) is never reference data.
+
+```
+DocumentNumbering            (006_tenant_settings.sql) how new document codes are built
+  DocTypeId       INT PK FK -> DocumentType
+  Prefix          NVARCHAR(10) UNIQUE   defaults REQ, PO, GR, INV, CON; a tenant may change
+  CounterYear     SMALLINT     1900-9999 the year the counter is counting for
+  NextNumber      INT >= 1     next number to hand out
+```
+- Code = `{Prefix}-{creation year}-{6 digits}`, e.g. `PO-2026-000846`. The year is the
+  **creation** year, never a business date (a backdated document must not reset the counter).
+  Migrated documents keep their original codes and do not use the counter.
+- The write path (`SaveAsync`, Phase 3) takes the number in one UPDATE with a row lock and
+  resets it to 1 when the year changes. The generator assigns its own numbers and then sets
+  `NextNumber` past the highest one used.
 
 ### Common tables (all document types)
 

@@ -68,6 +68,12 @@ Client → .NET Web API ──(writes)──> Tenant DB (one per tenant)
 - ES: one index per tenant for all document types. `acme_v1` → alias `acme`;
   filtered aliases per type on `docTypeId`, named `{tenantAlias}_{lowercase(DocTypeKey)}s`
   (`acme_purchaseorders`, ...). Local: 1 shard / 0 replicas, refresh 1 s (off during bulk load).
+  One `/Core` helper builds alias names (provisioning + query builder); field names keep the
+  camelCase key (`linkedDocuments.purchaseOrder`).
+- Real tenants never hold test data: QA / leak tests run in dedicated test tenants made by the
+  generator. Generator safety: explicit `--tenant`, exact `==` match, allow-list of test
+  tenants, first load only on an empty tenant. Prod note: allow-list owned by senior DevOps
+  (CODEOWNERS), runs on shared envs only via the DevOps pipeline, audited.
   Changes needing a new index → `acme_v2` + reindex + atomic swap of all aliases.
 - Production note (documented, not built): regular tenants 1 replica + daily snapshots;
   critical tenants dedicated cluster, 2 replicas across zones + hourly snapshots; blob in
@@ -91,6 +97,15 @@ Client → .NET Web API ──(writes)──> Tenant DB (one per tenant)
 
 - **Touch rule extended: touch yourself and your dependents** in the same transaction
   (derived fields stay fresh atomically).
+- **Reference data** (`007_reference_data.sql`, same for every tenant, insert-if-missing, never
+  overwrites): pure reference (DocumentType, Status + 31 allowed pairs, 8 StakeholderTypes,
+  20 Activities, built-in RuleAttributes) + seeded defaults a tenant may change (10 UoM,
+  tree roots 1 = Root / 2 = business root, 15 direction rows, 15 rules, numbering, 13 boosts).
+  Reserved ID ranges for tenant-extendable tables (UoMId / RuleAttributeId 1-100 = template).
+- **Tenant settings** (`006_tenant_settings.sql`): `DocumentNumbering` (DocTypeId, Prefix
+  REQ/PO/GR/INV/CON unique, CounterYear, NextNumber; code = prefix + **creation** year + 6
+  digits) and `SearchFieldBoost`. Statuses: 11 global (Draft … Expired); Paid is not a status
+  (Invoice.PaymentStatus).
 - **Only exception to the one write path: the data generator** (first load, `SqlBulkCopy`,
   CDC off, SQL checks afterwards). App and UI always use `SaveAsync`.
 - Tree node moves not supported (parent fixed after creation). Phase 1 data: USD only.
@@ -102,11 +117,17 @@ Client → .NET Web API ──(writes)──> Tenant DB (one per tenant)
 - Users get activities (access levels) directly. Roles are templates at user creation only.
   All user references in the tenant DB use GlobalUserId. `User.IsActive` (no workflow status).
 - `AccessRule` (DocTypeId, Priority 1,2,3…, IsDefault, Expression) + `AccessRule_Activity`
-  (MustHave 1 = needs ANY, 0 = must have NONE). First matching rule wins → default rule
+  (ConditionType 1 = AnyOf, 2 = NoneOf; 3 = AllOf possible later). First matching rule wins → default rule
   (optional, product team's choice) → otherwise deny. `vw_AccessRule` = readable view.
 - `RuleAttribute`: every token (built-in + custom): Kind UserRef / Tree / FixedValue
   (Operator ==, !=, >, <…; CompareValue, IsArray). ES is the source of truth; product teams
-  choose the field. Phase 1 builds built-in tokens only.
+  choose the field. Phase 1 builds built-in tokens only: Creator, Stakeholder, Category,
+  Organisation, Region (full names).
+- ActivityId = DocTypeId × 1000 + n (2001 PO Full … 2004 PO Restricted); room for product
+  teams' own permissions. RuleId plain IDENTITY (people say "PO / priority 2").
+- Seeded rules per type: rule 1 (Full or Admin, NOT Restricted) = REQ/GR/INV `Organisation`,
+  PO `Category & Organisation`, Contract all three; rule 2 (Semi) `Creator | Stakeholder`;
+  default `Creator`. Directions written explicitly: Contract Both on all 3 trees, rest Down.
 - `DocumentTypeSetting` rows (DocTypeId, RuleAttributeId, Direction Down/Both); Tree attributes
   only (composite FK). One service (rule engine + access control), 2-level cache; a user is
   evaluated for all doc types at first call. Token = identity only.
@@ -139,7 +160,8 @@ Client → .NET Web API ──(writes)──> Tenant DB (one per tenant)
 - Stakeholders `[{ id, typeId, typeKey, name, typeName }]`; `typeKey = id × 1000 + typeId`
   (TenantId ≤ 922,336). Names view-only, may go stale. ApprovalSequence not indexed.
 - Trees `{ mapped: [{id, name}], pathIds: [...] }`: ancestors + self as IDs, deduplicated,
-  ANY-match; no ancestor names, no descendants.
+  ANY-match; no ancestor names, no descendants. **Tree shape contract:** every tree (incl. future
+  custom / type-specific ones) uses this shape, so a new tree needs no DAC code change.
 - `linkedDocuments` IDs only, 1 level, on the referencing doc (like a SQL FK), also derived
   from line links. DocTypeKeys: requisition, purchaseOrder, goodsReceipt, invoice, contract.
 - Derived fields: GR supplier from its PO; GR/Invoice line `item` (+ GR description) from the
@@ -165,6 +187,8 @@ Client → .NET Web API ──(writes)──> Tenant DB (one per tenant)
   `MatchStatus = Disputed`; statuses always match the chain stage.
 - Planted test data under `ZZ-Test` (same 4-level branch in all 3 trees): 14 test users,
   188 planted documents (155 PO, 8 invoices, 25 contracts), exact expected counts per user.
+  "Missing" tests use Organisation (the tree every rule uses): P06 has no org mapping, user #11
+  has no org grant. ZZ-Test is created by the generator, never by the template.
 
 ## 5. Planned Folder Structure
 ```
@@ -185,7 +209,7 @@ Client → .NET Web API ──(writes)──> Tenant DB (one per tenant)
   /tenant-template  index_v1.json (index settings + mapping, same for every tenant)
 /sql
   /tenantconfig     001_tables.sql + tests/001_safeguards.sql
-  /tenant-template  001..005 schema scripts shared by all tenants (+ tests/)
+  /tenant-template  001..005 schema, 006 tenant settings, 007 reference data (+ tests/)
   /tenants/acme     000_create_database.sql (+ Acme-only data later)
 /docs
   /adr              ADR-001 ... ADR-00N (file names: ADR-00N-short-name.md)
@@ -227,7 +251,7 @@ Client → .NET Web API ──(writes)──> Tenant DB (one per tenant)
 - **Activity:** access level held directly by a user; decides which rule applies.
   Names: `{Type} Full / Semi / Admin / Restricted`.
 - **Tree grant:** a category / org / region node assigned to a user (`User_Category`, ...).
-- **Rule:** priority + activity condition + expression (`Creator | Stakeholder | (Cat & Org & Reg)`).
+- **Rule:** priority + activity condition + expression (`Creator | Stakeholder | (Category & Organisation)`).
 - Externally (resume, README): "role-templated activities (RBAC-style) + attribute-based (ABAC)
   and relationship-based rules, compiled to Elasticsearch filters"; short form "RBAC + ABAC".
 
@@ -258,8 +282,9 @@ Client → .NET Web API ──(writes)──> Tenant DB (one per tenant)
       ADR-001..004 updated (Dec 11)
 - [ ] Remaining design: indexer flow (incl. transient vs permanent errors), search API shape
       (structured JSON search request, reused later by the chatbot)
-- [ ] Reference data (doc types, statuses, allowed statuses, stakeholder types, activities, UoM,
-      tree roots: technical root + business root + ZZ-Test, sample rules, SearchFieldBoost defaults)
+- [x] Reference data design (Dec 12) + 003 `MustHave` → `ConditionType` + 006 tenant settings
+      (DocumentNumbering, SearchFieldBoost) + 007 reference data → 39 tables, 73 checks passing
+      in Tenant_Acme; test-data.md updated (per-type rules, org-based missing tests)
 - [ ] Credential encryption (AES-GCM) + ops console tool (first to move to Feb if Phase 1 slips)
 - [ ] Second tenant (`Tenant_Globex`) from the same template
 - [ ] Data generator build per `docs/test-data.md` (Acme 100k dev / 1M showcase, Globex 10k)
@@ -276,7 +301,8 @@ Client → .NET Web API ──(writes)──> Tenant DB (one per tenant)
 
 **Session plan (alternate creative / routine; target Phase 1 ≈ Christmas):**
 1. ✅ 003_users_access  2. ✅ 004 + 005  3. ✅ ES mapping design  4. ✅ Data generator design
-→ NEXT: 5–6. Review test-data.md → reference data → Tenant_Globex → generator build
+5. ✅ Reference data (006 + 007)
+→ NEXT: 6. Tenant_Globex (000 + template 001–007 + tests) → test-data.md walkthrough → generator build
    (setup, Bogus + seed, trees level by level, users, documents, planted data, first 1M run)
 7. ES index + aliases + first bulk load (shared search-document builder)
 8–9. Rule engine (parser + ES compiler)  10. Credential encryption + ops tool
@@ -328,7 +354,9 @@ synonyms; "Why can I see this?" panel; rule-level direction override;
 users in multiple tenants; per-tenant scoped ES API keys; type-specific stakeholder rules
 (`Stakeholder:Approver`); demo custom rule attribute (custom trees default to Down);
 per-tenant display names; multi-currency (base-currency amount + exchange rates);
-tree node moves (rebuild `pathIds` via update-by-query).
+tree node moves (rebuild `pathIds` via update-by-query); `AllOf` condition type; generic grant
+table for custom trees; `Stakeholder:OnBehalfOf` token via typeKey; per-tenant code format;
+tune seeded rules per type; planted test for Category/Organisation Both on contracts.
 
 ## 8. Measured Results (fill in as you go)
 | Metric | Value |
@@ -344,6 +372,7 @@ tree node moves (rebuild `pathIds` via update-by-query).
 ## 9. Session Log (newest first)
 | Date | What was done | Next step | Open issues |
 |---|---|---|---|
+| 2026-12-12 | Reference data designed table by table and loaded. Decisions: reference data vs seeded defaults (template script, insert-if-missing, reserved ID ranges); code prefixes moved out of DocumentType into a new `DocumentNumbering` tenant-settings table (prefix + CounterYear + NextNumber, creation year); 11 global statuses + 31 allowed pairs (no Paid; GR uses Received); 8 stakeholder types (+ Observer, On Behalf Of; OBO = stakeholder type, no table); ActivityId = DocTypeId × 1000 + n; tree roots fixed 1/2, ZZ-Test only from the generator in test tenants; generator safety (exact tenant + allow-list + empty DB; prod: DevOps-owned allow-list, pipeline only); `MustHave` renamed `ConditionType` (AnyOf/NoneOf, AllOf possible); full token names; per-type rules (REQ/GR/INV Org, PO Cat+Org, Contract all 3, Contract Both on all trees); tree shape contract; RuleId plain IDENTITY. Scripts: 003 fix (18 checks), 006 tenant settings (8), 007 reference data (17) → 39 tables, 73 checks. test-data.md: P06 / #11 moved to Organisation, counts unchanged. ADR-001..004 updated | Tenant_Globex → test-data.md walkthrough → generator build | Owner's parked addition (raise next session); test-data.md feels hard to read (walk through part by part) |
 | 2026-12-11 | Data generator designed (6 decisions): Acme 100k dev / 1M showcase, Globex 10k; category ~60K / org ~5K / region ~300 nodes; 1,000 users, 3,000 suppliers, 60K items; P2P chain mix; USD only; fixed seed; SQL first, bulk insert as the one documented write-path exception. Hidden technical root + business root + ZZ-Test branch; 14 leak-test users and 188 planted documents with exact expected counts (`docs/test-data.md`). Chatbot security design (Phase 3 agent via the API with the user's token). Phase 2 estimate ~5–7 weeks. ADR-001..004 updated (incident wording generic, example values, node moves not supported, generator exception, technical root); employer names removed from this file; glossary added | Review test-data.md → reference data → Globex → generator build. Targets set: Phase 1 ~Dec 28, Phase 2 core Jan 31, rest Feb+. Review fixes to test-data.md: UserIds via `sp_sequence_get_range` + post-load checks, all random docs mapped to all 3 trees (generator rule only), helper users IsActive = 0, planted POs "Sent to Supplier", exact admin counts | Indexer flow + search API shape still to design; confirm reference-data rules match test-data.md section 4 |
 | 2026-12-10 | ES mapping designed in 7 groups + 5 example documents (one per type) and committed as `es/tenant-template/index_v1.json` (132 fields): `document` object (platform) + per-type objects (teams) + opt-in `allText`; strict everywhere; scaled_float money; codes/names text+keyword; view-only stakeholder names; trees `{mapped, pathIds}`; derived fields + touch-dependents rule; global search with explicit boosts in `SearchFieldBoost` and DAC-filtered per-type counts; no API bypass; production replica/snapshot tiers documented. ADR-001/002/003 updated; ADR-004 split out (search index + global search). Recalled interview stories: 5.5→7 mapping-type removal, dotted custom-attribute names, dynamic mapping (from past experience) | Data generator design | docTypeId long vs integer (ADR aligned to long); indexer error classification to discuss |
 | 2026-12-09 | Full tenant SQL schema done. 003_users_access with a redesigned rule engine (priority rules + ShouldHave/MustNotHave activity conditions, optional default, RuleAttribute UserRef/Tree/FixedValue, row-based DocumentTypeSetting tree-only via composite FK, readable view) + 17 checks; UserLogin Status→IsActive migration; 004 Document + links and 005 five doc types (header composite key, DocumentSubType, LineId, DATE business dates, LineNumber) + 15 checks; ADR-001/002/003 updated | ES mapping design + data generator design | none |

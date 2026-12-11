@@ -1,7 +1,7 @@
 # ADR-004: Search Index and Global Search
 
 - **Status:** Accepted
-- **Date:** 2026-12-10 (split out of ADR-002 and ADR-003; decisions from the ES mapping session); 2026-12-11 (example values, node moves)
+- **Date:** 2026-12-10 (split out of ADR-002 and ADR-003; decisions from the ES mapping session); 2026-12-11 (example values, node moves); 2026-12-12 (tree shape contract)
 - **Decider:** Manas Khande
 
 ## Context
@@ -180,6 +180,11 @@ The full mapping is `es/tenant-template/index_v1.json`.
 - With several mapped nodes, access is **ANY**: a grant on any one of them (or an ancestor)
   is enough.
 - **Descendants are never stored.** See ADR-003 for how access uses `mapped` and `pathIds`.
+- **Tree shape contract:** every tree field, built-in or custom, global or document-type
+  specific (e.g. a future `contract.costCentre`), is indexed as
+  `{ mapped: [{id, name}], pathIds: [...] }`. The access compiler supports only this shape, so a
+  new tree is a mapping update + a `RuleAttribute` row + `DocumentTypeSetting` rows: big work for
+  the product team, no change to the access-control code.
 
 **Names that come from masters or users**
 - `creatorName`, `modifiedByName`, `statusName`, `subTypeName`, `supplier.name`,
@@ -243,7 +248,9 @@ SearchFieldBoost        (tenant DB)
   A row means "search this field": adding a field that holds hidden data would expose it
   through search, so changes go through normal code review. There is no runtime check.
 - Boosts are query-time settings: changing them needs no reindex. Exact values are tuned later.
-- Default rows are seeded from the tenant template.
+- Default rows are seeded from the tenant template (`006_tenant_settings.sql` creates the table,
+  `007_reference_data.sql` inserts the 13 rows). The database rejects wildcards and spaces in
+  `FieldKey` (CHECK).
 
 ## Options Considered
 

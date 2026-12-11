@@ -1,7 +1,7 @@
 # ADR-003: Access Control Model
 
 - **Status:** Accepted
-- **Date:** 2026-12-06 (proposed), 2026-12-07 (accepted), 2026-12-09, 2026-12-10 (updated; global search moved to ADR-004), 2026-12-11 (context wording, technical root, test branch)
+- **Date:** 2026-12-06 (proposed), 2026-12-07 (accepted), 2026-12-09, 2026-12-10 (updated; global search moved to ADR-004), 2026-12-11 (context wording, technical root, test branch), 2026-12-12 (ConditionType, full token names, rules per type, ID patterns)
 - **Decider:** Manas Khande
 
 ## Context
@@ -35,7 +35,7 @@ This engine decides **visibility only** (who can see a document). Authorisation 
 User                  UserId BIGINT PK (from SEQUENCE UserIdSeq), GlobalUserId BIGINT UNIQUE,
                       Email UNIQUE, FirstName, LastName,
                       IsActive BIT (default 0), ManagerGlobalUserId (FK -> User)
-Activity              ActivityId INT PK, ActivityName
+Activity              ActivityId INT PK (= DocTypeId x 1000 + n), ActivityName
 UserActivity          GlobalUserId, ActivityId          PK (both)
 User_Category         GlobalUserId, CategoryId          PK (both); grants stored as assigned
 User_Organisation     GlobalUserId, OrgId               PK (both)
@@ -47,7 +47,10 @@ User_Region           GlobalUserId, RegionId            PK (both)
 - `IsActive` is the only user state the platform cares about (can the user log in and see
   data?). HR / business states (onboarding, on leave, ...) are the tenant's own concern and
   are not modelled. A new user starts at `IsActive = 0` until creation completes (ADR-001).
-- Activities are **access levels** assigned directly to users.
+- Activities are **access levels** assigned directly to users. IDs follow
+  `DocTypeId x 1000 + n` (2001 PO Full, 2002 PO Semi, 2003 PO Admin, 2004 PO Restricted), so
+  logs and failed tests are readable; up to 999 activities per type, because the same table
+  may also hold product teams' own page permissions (the platform uses only 4 per type).
 - **Roles are templates used at user creation** (selecting "Buyer" pre-fills activities).
   Roles are not stored against users; only activities are.
 
@@ -55,7 +58,7 @@ User_Region           GlobalUserId, RegionId            PK (both)
 
 ```
 RuleAttribute
-  RuleAttributeId  TINYINT PK (fixed IDs)
+  RuleAttributeId  TINYINT PK (fixed IDs: 1-100 built-in, 101-255 custom)
   Token            UNIQUE        word used in expressions
   Kind             TINYINT       1 UserRef · 2 Tree · 3 FixedValue
   EsField                        path in the search document (ES is the source of truth)
@@ -70,11 +73,13 @@ RuleAttribute
 |---|---|---|---|
 | Creator | UserRef | `document.creatorId` | the user's GlobalUserId |
 | Stakeholder | UserRef | `document.stakeholders.id` | the user's GlobalUserId |
-| Cat / Org / Reg | Tree | `document.category` / `document.organisation` / `document.region` | the user's grants + direction |
+| Category / Organisation / Region | Tree | `document.category` / `document.organisation` / `document.region` | the user's grants + direction |
 | e.g. NotConfidential | FixedValue | e.g. `contract.isConfidential` (a field in the product team's own object) | `== false` |
 
 - **UserRef:** the field equals the current user's GlobalUserId.
 - **Tree:** the user's grants, with the Down / Both direction from `DocumentTypeSetting`.
+  `EsField` is the tree's base path; the compiler adds `.pathIds` (Down) and `.mapped.id`
+  (upward check for Both), because every tree follows the shape contract in ADR-004.
 - **FixedValue:** the field compared with a fixed value written in the attribute. With
   `IsArray = 1`, `==` means "is in the list" and `!=` means "is not in the list".
 - Product teams decide what to index and where (any field name); the search team registers
@@ -86,20 +91,22 @@ RuleAttribute
 
 ```
 AccessRule
-  RuleId         INT PK
+  RuleId         INT PK (IDENTITY; people identify a rule by type + priority, e.g. "PO / 2")
   DocTypeId      INT FK -> DocumentType
   Priority       SMALLINT      1, 2, 3 ... (UNIQUE per document type)
   IsDefault      BIT           fallback rule, checked last (at most one per document type)
-  Expression     e.g. Creator | Stakeholder | (Cat & Org & Reg)
+  Expression     e.g. Creator | Stakeholder | (Category & Organisation & Region)
 
 AccessRule_Activity              (activity conditions of a rule)
   RuleId         FK -> AccessRule (ON DELETE CASCADE)
   ActivityId     FK -> Activity   (an activity used by a rule cannot be deleted)
-  MustHave       BIT           1 = user needs ANY of these · 0 = user must have NONE of these
+  ConditionType  TINYINT       1 = AnyOf (user needs ANY of these)
+                               2 = NoneOf (user must have NONE of these)
+                               (a future 3 = AllOf needs only the rule engine + the CHECK)
   PK (RuleId, ActivityId)
 
-vw_AccessRule                    readable view: one row per rule with ShouldHaveAny /
-                                 MustNotHave as activity-name lists (for people; code reads
+vw_AccessRule                    readable view: one row per rule with AnyOf /
+                                 NoneOf as activity-name lists (for people; code reads
                                  the tables)
 ```
 
@@ -114,8 +121,20 @@ vw_AccessRule                    readable view: one row per rule with ShouldHave
   that a "must NOT have" condition uses would otherwise silently widen access.
 
 Example (PO): rule 1 = has *PO Full* or *PO Admin*, and NOT *PO Restricted* ->
-`Creator | Stakeholder | (Cat & Org & Reg)`; rule 2 = has *PO Semi* -> `Creator | Stakeholder`;
+`Creator | Stakeholder | (Category & Organisation)`; rule 2 = has *PO Semi* -> `Creator | Stakeholder`;
 default -> `Creator`.
+
+**Default rules seeded for every tenant** (`007_reference_data.sql`; product teams may change
+them per tenant). Same three priorities for every type; the trees in rule 1 differ:
+
+| Type | Rule 1 (Full or Admin, NOT Restricted) | Rule 2 (Semi) | Default |
+|---|---|---|---|
+| Requisition, Goods Receipt, Invoice | `Creator \| Stakeholder \| Organisation` | `Creator \| Stakeholder` | `Creator` |
+| Purchase Order | `Creator \| Stakeholder \| (Category & Organisation)` | `Creator \| Stakeholder` | `Creator` |
+| Contract | `Creator \| Stakeholder \| (Category & Organisation & Region)` | `Creator \| Stakeholder` | `Creator` |
+
+The column was first named `MustHave BIT`; it read like "needs ALL" while meaning "needs ANY",
+a dangerous misreading for whoever writes rules or the engine, so it became `ConditionType`.
 
 ### Hierarchy direction: per document type + tree attribute
 
@@ -131,7 +150,9 @@ DocumentTypeSetting        (one row per document type and Tree attribute)
   change.
 - A fixed computed `AttributeKind = 2` plus a composite FK to `RuleAttribute (Id, Kind)` lets
   only Tree attributes get a direction (Creator cannot be "Both").
-- A missing row means **Down** (the narrower option).
+- Rows are written **explicitly for every type x tree** (15 seeded: Contract is Both on all three
+  trees, everything else Down), so nothing is a hidden default. A missing row still means
+  **Down** (the narrower option), as a safety net for a forgotten row.
 
 Evaluation for one tree (Region shown):
 - **Down:** `document.region.pathIds` contains any of the user's grants
@@ -160,9 +181,10 @@ Root                  (L1, technical, hidden; nothing is ever mapped to it)
 
 - Each tree table has **exactly one root**: a hidden technical node, created during tenant
   provisioning and never deleted (filtered unique index; loops are blocked by a trigger, see
-  ADR-002).
+  ADR-002). Fixed IDs in every tenant: technical root = 1, business root = 2.
 - Under it: the **business root**, which users see and map documents to, and **`ZZ-Test`**,
-  which holds planted test data for the leak tests (`docs/test-data.md`). The UI never shows
+  which holds planted test data for the leak tests (`docs/test-data.md`). `ZZ-Test` exists only
+  in test tenants (created by the data generator, ADR-001); real tenants get the two roots only. The UI never shows
   `ZZ-Test`; random and UI-created data are never mapped to it.
 - Because nothing is mapped to the technical root, direction **Both** can never make business
   documents visible to test users, or test documents visible to business users.
@@ -312,10 +334,18 @@ and that deleted documents are absent, and re-queues mismatches before users not
 **Audit:** every change to rules, conditions, rule attributes, settings, activities, grants
 and user IsActive is written to the MongoDB audit log.
 
-**Schema tests:** `tests/003_users_access_checks.sql` (17 checks).
+**Schema tests:** `tests/003_users_access_checks.sql` (18 checks); seeded rules and settings:
+`tests/007_reference_data_checks.sql` (17 checks).
 
 ## Future Work
 - "Why can I see this?" explanation per search result (which part of the rule matched).
-- Rule-level direction override (e.g. `Reg:Both` in an expression) if a tenant needs it per activity.
-- Type-specific stakeholder rules (e.g. `Stakeholder:Approver` via `document.stakeholders.typeKey`).
+- Rule-level direction override (e.g. `Region:Both` in an expression) if a tenant needs it per activity.
+- Type-specific stakeholder rules (e.g. `Stakeholder:Approver` or `Stakeholder:OnBehalfOf` via
+  `document.stakeholders.typeKey`): no new table or field, the key is already indexed.
+- Custom trees: one generic grant table `(GlobalUserId, RuleAttributeId, NodeId)` instead of a
+  `User_<Tree>` table per tree, so a new tree needs no schema change for grants.
+- Standing delegation between users ("Amit may act for Priya") is about actions, not
+  visibility: out of scope (a `UserDelegation` table in the workflow layer if ever needed).
+- A planted test that proves Category / Organisation "Both" on contracts (today only Region
+  Both is proven).
 - A demo custom rule attribute (e.g. `Reviewer`, or a FixedValue filter).
