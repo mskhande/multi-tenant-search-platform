@@ -226,10 +226,11 @@ GO
 
 /* ---------------------------------------------------------------------
    AccessRule_Activity - activity conditions of a rule.
-   MustHave = 1 rows: the user needs ANY of these activities.
-   MustHave = 0 rows: the user must have NONE of these activities.
+   ConditionType 1 (AnyOf):  the user needs ANY of these activities.
+   ConditionType 2 (NoneOf): the user must have NONE of these activities.
+   (A future 3 = AllOf needs only the rule engine + this CHECK.)
    Deleting a rule deletes its conditions (CASCADE). An activity used by
-   a rule cannot be deleted (FK) - this prevents a "must not have"
+   a rule cannot be deleted (FK) - this prevents a NoneOf
    condition from silently disappearing and widening access.
    A default rule must have no rows here (checked by the test script).
    --------------------------------------------------------------------- */
@@ -239,11 +240,12 @@ BEGIN
     (
         RuleId              INT             NOT NULL,
         ActivityId          INT             NOT NULL,
-        MustHave            BIT             NOT NULL,
+        ConditionType       TINYINT         NOT NULL,   -- 1 = AnyOf, 2 = NoneOf
 
-        CONSTRAINT PK_AccessRule_Activity          PRIMARY KEY (RuleId, ActivityId),
-        CONSTRAINT FK_AccessRule_Activity_Rule     FOREIGN KEY (RuleId)     REFERENCES dbo.AccessRule (RuleId) ON DELETE CASCADE,
-        CONSTRAINT FK_AccessRule_Activity_Activity FOREIGN KEY (ActivityId) REFERENCES dbo.Activity (ActivityId)
+        CONSTRAINT PK_AccessRule_Activity               PRIMARY KEY (RuleId, ActivityId),
+        CONSTRAINT FK_AccessRule_Activity_Rule          FOREIGN KEY (RuleId)     REFERENCES dbo.AccessRule (RuleId) ON DELETE CASCADE,
+        CONSTRAINT FK_AccessRule_Activity_Activity      FOREIGN KEY (ActivityId) REFERENCES dbo.Activity (ActivityId),
+        CONSTRAINT CK_AccessRule_Activity_ConditionType CHECK (ConditionType IN (1, 2))
     );
 
     CREATE INDEX IX_AccessRule_Activity_ActivityId ON dbo.AccessRule_Activity (ActivityId);
@@ -289,8 +291,8 @@ SELECT
     dt.DocTypeName,
     r.Priority,
     r.IsDefault,
-    STRING_AGG(CASE WHEN ra.MustHave = 1 THEN a.ActivityName END, N', ') AS ShouldHaveAny,
-    STRING_AGG(CASE WHEN ra.MustHave = 0 THEN a.ActivityName END, N', ') AS MustNotHave,
+    STRING_AGG(CASE WHEN ra.ConditionType = 1 THEN a.ActivityName END, N', ') AS AnyOf,
+    STRING_AGG(CASE WHEN ra.ConditionType = 2 THEN a.ActivityName END, N', ') AS NoneOf,
     r.Expression
 FROM dbo.AccessRule r
 JOIN dbo.DocumentType dt              ON dt.DocTypeId = r.DocTypeId
