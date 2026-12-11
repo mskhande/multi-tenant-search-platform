@@ -1,6 +1,6 @@
 # Test Data Specification
 
-- **Status:** Draft for review (2026-12-11)
+- **Status:** Draft for review (2026-12-11; review fixes: sequence, tree mappings, helper users, status name, admin counts)
 - **Owner:** Manas Khande
 - **Related:** ADR-002 (data generator exception), ADR-003 (access rules, leak tests)
 
@@ -17,6 +17,16 @@ The data generator builds two things in one run:
 - **Bulk insert** (`SqlBulkCopy`), the documented exception to the one write path (ADR-002).
   Trees are inserted level by level so the loop triggers fire. The SQL check scripts are run
   after every load. Run only with CDC disabled.
+- **UserIds come from `UserIdSeq`:** the generator reserves the numbers it needs with
+  `sp_sequence_get_range` before inserting users, so the sequence moves on and the next user
+  created in the app never collides. On a fresh tenant DB the range starts at 1, so test users
+  still get fixed UserIds.
+- **Post-load checks** (PASS/FAIL, added to the SQL check script):
+  - next value of `UserIdSeq` > `MAX(UserId)`
+  - each IDENTITY column (`DocumentId`, `LineId`, tree IDs, ...) is ahead of its highest value
+    (`DBCC CHECKIDENT ... NORESEED`)
+  - every random document has at least one mapping in each of the three trees
+  - no random document is mapped to the technical root or a `ZZ-Test` node
 - **Sizes:** `--docs` setting. Dev default: Acme 100k. Showcase: Acme 1M. Globex: 10k.
 - The 1M dataset is generated once and kept (backup with a SQL `.bak` after generating).
   Mapping changes are tried on Globex first, then Acme is reindexed.
@@ -65,6 +75,11 @@ The data generator builds two things in one run:
   ("Replacement laptops for new joiners, Pune office"); ~2% contain typos ("labtop").
 - **Invoices:** ~5% have `MatchStatus = Disputed` (quantity or price differs from PO / GR).
 
+**Always in random data:** every document is mapped to at least one category, one organisation
+and one region node. (A generator rule only; the application does not validate this. Whether a
+document type needs all three trees is the product team's choice, and ADR-003 already handles a
+missing mapping safely.)
+
 **Never in random data:** mappings to the technical root or any `ZZ-Test` node; users with
 `zz.` emails; test users as creators or stakeholders.
 
@@ -108,7 +123,7 @@ Emails `zz.<name>@acme.test`. Grants "x3" means the same node in all three trees
 
 | # | User | Activities | Tree grants | IsActive |
 |---|---|---|---|---|
-| 0 | Planter (creates planted docs; never logs in during tests) | none | none | 1 |
+| 0 | Planter (creator of planted docs) | none | none | **0** |
 | 1 | Platform admin | `Admin` for all 5 types | technical Root x3 | 1 |
 | 2 | Branch buyer | PO Full | A x3 | 1 |
 | 3 | Restricted buyer | PO Full + PO Restricted | A x3 | 1 |
@@ -116,7 +131,7 @@ Emails `zz.<name>@acme.test`. Grants "x3" means the same node in all three trees
 | 5 | No-activity user | none | none | 1 |
 | 6 | Mumbai user | Contract Full | category ZZ, org ZZ, region B1 | 1 |
 | 7 | Inactive user | PO Admin | technical Root x3 | **0** |
-| 8 | Filler (keeps the numbering; the Globex twin lives in Globex) | none | none | 1 |
+| 8 | Filler (keeps the numbering; the Globex twin lives in Globex) | none | none | **0** |
 | 9 | Area admin | PO Full | ZZ x3 | 1 |
 | 10 | Multi-activity user | PO Full + PO Semi | A x3 | 1 |
 | 11 | Missing-grant buyer | PO Full | category A, org A, **no region** | 1 |
@@ -125,15 +140,22 @@ Emails `zz.<name>@acme.test`. Grants "x3" means the same node in all three trees
 | 14 | Tenant admin | `Admin` for all 5 types | business roots x3 | 1 |
 
 **Globex twin (#8):** created in Globex with the **same local UserId as the Acme branch buyer
-(UserId 3)**; two Globex filler test users are created first. PO Admin, Globex technical roots x3.
+(UserId 3)**; two Globex filler users are created first. PO Admin, Globex technical roots x3.
 Different GlobalUserIds, so tokens and cache entries never collide.
+
+**Helper users** (Planter, Acme filler #8, the two Globex fillers) are complete users with
+`IsActive = 0` in both `User` and `UserLogin`: deliberately disabled, so nobody can log in as
+them, including through the dev-only login. (A user with no `UserLogin` row would look like a
+half-created user under ADR-001, so that option is not used.) The Planter would otherwise see
+the planted documents it created through the default `Creator` rule.
 
 ## 6. Planted documents (Acme)
 
 All planted documents: creator = Planter (#0) unless stated, no stakeholders unless stated,
 codes from a reserved range (`PO-2026-900001` onwards), names starting `ZZ-P` (e.g.
 `ZZ-P01-001`), date 2026-06-01, one free-text line, USD 1,000, supplier `ZZ Test Supplier`,
-status Issued (POs) / Received (invoices) / Active (contracts).
+status Sent to Supplier (POs) / Received (invoices) / Active (contracts). These status names
+must exist exactly like this in the reference data.
 
 **Purchase orders: 155**
 
@@ -192,8 +214,13 @@ status Issued (POs) / Received (invoices) / Active (contracts).
 | 13 | PO-only user | **55 POs**, **2 invoices** (I02) | I01 | rules are per document type |
 | 14 | Tenant admin | every document **except all planted ones** (155 POs, 8 invoices, 25 contracts) | all planted | test data invisible to business users |
 
-- Admin counts (#1, #14) use a fresh SQL count per type at test time (a plain count, not a rule
-  evaluation), so they stay correct as other data changes.
+- Admin counts (#1, #14) use a fresh SQL count per document type at test time (a plain
+  structural count, not a rule evaluation), so they stay correct as other data changes:
+  - **Platform admin:** documents with `IsDeleted = 0` **and** at least one mapping in each of
+    `Document_Category`, `Document_Organisation` and `Document_Region`.
+  - **Tenant admin:** the same, **minus** documents with any mapping to a `ZZ-Test` node.
+  - Example: 250,155 POs in SQL -> platform admin 250,147 (all but P06) -> tenant admin
+    250,000 (no planted POs).
 - For every user, three checks:
   1. Search per document type: total hits = expected.
   2. Global search counts per type = the same numbers (counts respect access).
