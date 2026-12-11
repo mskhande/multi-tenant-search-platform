@@ -11,8 +11,10 @@
 **Goal:** Open-source portfolio project showing Principal-level design of multi-tenant search,
 data sync and data access control in a SaaS setting.
 **Domain:** Procure-to-Pay (P2P): Requisition, Purchase Order, Goods Receipt, Invoice, Contract.
-**Timeline:** ~2–3 hours/day, 5–6 days/week. Phase 1 target: before course starts (Jan 2027).
-Full scope ~6–8 weeks + ~1 week UI.
+**Timeline:** ~3 hours/day, 4 days/week (weekend course from ~Dec 19). Phase 1: ~10–12 sessions
+left (Dec 11), target **~Dec 28**. Phase 2 core: ~15–18 sessions, target **Jan 31, 2027** (course in
+full swing from Feb). February onwards: Phase 2 leftovers between course homework + Phase 3
+(UI ~1 week, agent ~1–2 weeks).
 
 ## 2. Tech Stack (decided — do not change without updating this file)
 | Layer | Technology |
@@ -25,7 +27,9 @@ Full scope ~6–8 weeks + ~1 week UI.
 | NoSQL | MongoDB — audit log |
 | Cache | Redis — rules (per tenant) + evaluated access filters (per user) |
 | Load testing | k6 |
+| Fake data | C# console + Bogus (fixed seed), `SqlBulkCopy` |
 | UI (Phase 3) | Blazor + MudBlazor |
+| Chatbot (Phase 3) | Python agent + LLM (calls the .NET API only) |
 | Runtime | Docker Compose (local only, no cloud) |
 | SQL tool | VS Code "SQL Server (mssql)" extension (run query: Ctrl+Shift+E; pick the database in the status bar) — SSMS also fine |
 
@@ -87,6 +91,9 @@ Client → .NET Web API ──(writes)──> Tenant DB (one per tenant)
 
 - **Touch rule extended: touch yourself and your dependents** in the same transaction
   (derived fields stay fresh atomically).
+- **Only exception to the one write path: the data generator** (first load, `SqlBulkCopy`,
+  CDC off, SQL checks afterwards). App and UI always use `SaveAsync`.
+- Tree node moves not supported (parent fixed after creation). Phase 1 data: USD only.
 
 **ADR-003 Access control**
 - Visibility only. Approval/amount limits belong to document workflows.
@@ -103,8 +110,12 @@ Client → .NET Web API ──(writes)──> Tenant DB (one per tenant)
 - `DocumentTypeSetting` rows (DocTypeId, RuleAttributeId, Direction Down/Both); Tree attributes
   only (composite FK). One service (rule engine + access control), 2-level cache; a user is
   evaluated for all doc types at first call. Token = identity only.
-- Missing mapping or grant → that part fails (deny). One root per tree (filtered unique index);
-  admin = grants on the three roots.
+- Missing mapping or grant → that part fails (deny). One root per tree (filtered unique index):
+  a **hidden technical root**; under it the business root (`All Categories` / `All Organisations`
+  / `Global`) and the hidden **`ZZ-Test`** branch (planted leak-test data). Tenant admin =
+  grants on business roots; platform admin = grants on technical roots.
+- Leak-test users, planted documents and expected counts: `docs/test-data.md` (known by
+  construction, never by re-evaluating rules).
 - **Rules run only in Elasticsearch** (one compiler). Document-open check = `ids` + access
   filter in ES; skipped right after creation. No SQL compiler, no equivalence tests.
 - User status checked at login and on every cache miss; deactivation clears the user's cache
@@ -139,6 +150,21 @@ Client → .NET Web API ──(writes)──> Tenant DB (one per tenant)
   `SearchFieldBoost` (tenant DB, dev-owned, cached `boosts:{tenantId}`, no wildcards):
   code/name/supplierInvoiceNumber 50, deliveryNoteNumber 40, justification + line descriptions 30,
   creatorName + supplier.name 25, modifiedByName 10, allText 1.
+- Node moves not supported (parent fixed), so `pathIds` never go stale.
+
+**Data generator (designed Dec 11; full spec `docs/test-data.md`)**
+- C# + Bogus, fixed seed (`--seed`), `--docs` setting. SQL first; ES built from SQL by the bulk loader.
+- Sizes: Acme 100k (dev) / 1M (showcase, generated once and kept + `.bak`); Globex 10k.
+- Acme: category ~60K nodes (business tree 5 levels), org ~5K (5 levels), region ~300; 1,000
+  users (uneven by role); 3,000 suppliers (80/20, near-duplicate names); 60K items (leaf
+  categories). Globex: small trees, same region tree, 30 users, 100 suppliers, 200 items.
+- Chains: 50% full REQ→PO→GR→INV, 30% stopped partway, 15% direct PO, 5% INV without PO;
+  20% partial deliveries; 40% of POs linked to a contract.
+- Jan 2024–Dec 2026, growing volume, March spike; USD only; codes `REQ-2026-000123`;
+  mixed supplier invoice number formats; ~2% typos in free text; ~5% invoices
+  `MatchStatus = Disputed`; statuses always match the chain stage.
+- Planted test data under `ZZ-Test` (same 4-level branch in all 3 trees): 14 test users,
+  188 planted documents (155 PO, 8 invoices, 25 contracts), exact expected counts per user.
 
 ## 5. Planned Folder Structure
 ```
@@ -163,6 +189,7 @@ Client → .NET Web API ──(writes)──> Tenant DB (one per tenant)
   /tenants/acme     000_create_database.sql (+ Acme-only data later)
 /docs
   /adr              ADR-001 ... ADR-00N (file names: ADR-00N-short-name.md)
+  test-data.md      data generator + planted test data spec
 ```
 
 ## 6. Conventions
@@ -192,10 +219,21 @@ Client → .NET Web API ──(writes)──> Tenant DB (one per tenant)
   `appsettings.json` holds placeholders; environment variables override.
 - No employer code, schemas, data or client names — all original.
 - Workflow: discuss and decide first → AI writes only when asked → owner reviews → run → commit.
+- Public files (this file, ADRs, README) never name past employers or clients; experience is
+  described generically ("prior production experience").
+
+**Glossary**
+- **Role:** UI template that ticks a set of activities at user creation; never checked at runtime.
+- **Activity:** access level held directly by a user; decides which rule applies.
+  Names: `{Type} Full / Semi / Admin / Restricted`.
+- **Tree grant:** a category / org / region node assigned to a user (`User_Category`, ...).
+- **Rule:** priority + activity condition + expression (`Creator | Stakeholder | (Cat & Org & Reg)`).
+- Externally (resume, README): "role-templated activities (RBAC-style) + attribute-based (ABAC)
+  and relationship-based rules, compiled to Elasticsearch filters"; short form "RBAC + ABAC".
 
 ## 7. Plan & Progress
 
-### Phase 1 — Core (target: before course starts)
+### Phase 1 — Core (target: ~Christmas 2026)
 - [x] Install tools (Docker, .NET 10 SDK, Git, VS Code)
 - [x] Repo + folder structure + this file committed
 - [x] docker-compose: SQL Server + Elasticsearch + Kibana running
@@ -216,41 +254,71 @@ Client → .NET Web API ──(writes)──> Tenant DB (one per tenant)
 - [x] ADR-001/002/003 updated with the Dec 9 decisions
 - [x] ES mapping design (7 groups, 5 example docs) + `es/tenant-template/index_v1.json`
 - [x] ADR-001/002/003 updated with the Dec 10 mapping decisions; ADR-004 (search index + global search) split out
-- [ ] Remaining design: data generator, indexer flow (incl. transient vs permanent errors), search API shape
+- [x] Data generator design + `docs/test-data.md` (planted leak-test data, 14 test users);
+      ADR-001..004 updated (Dec 11)
+- [ ] Remaining design: indexer flow (incl. transient vs permanent errors), search API shape
+      (structured JSON search request, reused later by the chatbot)
 - [ ] Reference data (doc types, statuses, allowed statuses, stakeholder types, activities, UoM,
-      tree roots, sample rules)
-- [ ] Credential encryption (AES-GCM) + ops console tool
+      tree roots: technical root + business root + ZZ-Test, sample rules, SearchFieldBoost defaults)
+- [ ] Credential encryption (AES-GCM) + ops console tool (first to move to Feb if Phase 1 slips)
 - [ ] Second tenant (`Tenant_Globex`) from the same template
-- [ ] Data generator (trees, users, 5 doc types; 100k → millions)
+- [ ] Data generator build per `docs/test-data.md` (Acme 100k dev / 1M showcase, Globex 10k)
+- [ ] Shared search-document builder (`BuildSearchDocsAsync`) used by the bulk loader now and
+      the Phase 2 indexer later
 - [ ] ES index + aliases + initial bulk load
 - [ ] Rule engine: parser + ES compiler + leak tests
 - [ ] Search API (keyword, filters, aggregations, access filter) + document-open access check
+      (`GET /api/documents/{documentId}/access` → 200 / 403 / 401; no UI in Phase 1)
+- [ ] Dev-only login endpoint (email → token for that user; Development environment only)
+- [ ] Demo without UI: `.http` file in the repo + Postman collection (log in as test users,
+      open planted documents) + Scalar/OpenAPI page
 - [ ] Leak test suite
 
-**Session plan (alternate creative / routine; target Phase 1 ≈ early Jan):**
-1. ✅ 003_users_access  2. ✅ 004 + 005  3. ✅ ES mapping design  →  NEXT: data generator design
-4. Data generator build + reference data (incl. DocTypeKeys, SearchFieldBoost defaults) + Globex
-5. ES index + aliases + first bulk load
-6–7. Rule engine (parser + ES compiler)  8. Credential encryption + ops tool
-9–10. Search API + global search + document-open check  11. Leak test suite → Phase 1 done
+**Session plan (alternate creative / routine; target Phase 1 ≈ Christmas):**
+1. ✅ 003_users_access  2. ✅ 004 + 005  3. ✅ ES mapping design  4. ✅ Data generator design
+→ NEXT: 5–6. Review test-data.md → reference data → Tenant_Globex → generator build
+   (setup, Bogus + seed, trees level by level, users, documents, planted data, first 1M run)
+7. ES index + aliases + first bulk load (shared search-document builder)
+8–9. Rule engine (parser + ES compiler)  10. Credential encryption + ops tool
+11–12. Search API + global search + document-open check + dev login + `.http` demo
+13. Leak test suite → Phase 1 done
+Protect sessions 8–13 (the core proof). If slipping: move session 10 to February.
+Machine: Windows, 16 GB RAM, ~500 GB free. Before the 1M run: SQL Server max memory ~4 GB,
+WSL/Docker memory cap ~10–12 GB (`.wslconfig`). Never `docker compose down -v` (deletes data).
 
-### Phase 2 — Sync & Operations
-- [ ] Enable SQL Server CDC per tenant DB
-- [ ] Debezium + Redpanda in docker-compose
-- [ ] Indexer: build search doc from header + lines + mappings + stakeholders + links + derived
-      fields; versioned upserts/deletes with RowVersion, re-read SQL state, retries, dead-letter
-      queue; classify errors (transient → retry, permanent e.g. strict mapping → DLQ + alert;
-      design to discuss)
+### Phase 2 — Sync & Operations (core target: Jan 31, 2027)
+**Core by Jan 31, in this order:** CDC + Debezium + Redpanda (3–4) → indexer v1 + v2 (4–5) →
+sync lag (1) → Redis cache + invalidation (2–3) → k6 (1–2), + 2–3 buffer = ~15–18 sessions.
+If Phase 1 ends late, drop Redis to February before touching the indexer.
+**February (1–2 sessions each, around course homework):** indexer v3, alias-swap reindex,
+consistency checker, MongoDB audit log.
+- [ ] Enable SQL Server CDC per tenant DB (SQL Server Agent on: `MSSQL_AGENT_ENABLED=true`)
+- [ ] Debezium + Redpanda in docker-compose (Debezium's own Kafka Connect image, not Redpanda
+      Connect; one connector per tenant vs one for all: decide). First goal: insert a row in
+      `Tenant_Acme.Document` → see the event in the Redpanda console
+- [ ] Indexer v1: listen to `Document` change events only (touch rule) → re-read from SQL with
+      the shared builder → versioned upsert/delete (RowVersion; ignore 409) → commit offset after
+      the ES write (at-least-once)
+- [ ] Indexer v2: retries, transient vs permanent errors (e.g. strict mapping → DLQ + alert)
+- [ ] Indexer v3: name-change update-by-query (Feb)
 - [ ] Measure sync lag (target p95 < 1s)
 - [ ] Two-level Redis cache + CDC-driven invalidation (incl. user deactivation)
-- [ ] Zero-downtime reindex via alias swap
-- [ ] Index consistency checker
-- [ ] MongoDB audit log
-- [ ] k6 load tests: p95 latency, throughput
+- [ ] Zero-downtime reindex via alias swap (Feb)
+- [ ] Index consistency checker (Feb)
+- [ ] MongoDB audit log (Feb)
+- [ ] k6 load tests: p95 latency, throughput (1M docs, with access filters)
 
-### Phase 3 — UI & Polish
+### Phase 3 — UI & Polish (February onwards)
 - [ ] Blazor + MudBlazor: "log in as" switcher, document list, filters with counts
-- [ ] README with architecture diagram + measured results (+ GEP v1→v3 sync evolution vs CDC)
+- [ ] Demo data-creation UI: user picks type, name, category / org / region (tree pickers start
+      at the business root; ZZ-Test and the technical root never shown); rest auto-filled; saves
+      through `SaveAsync` (create → visible in search in ~1 s, only for the right users)
+- [ ] Chatbot: Python agent + LLM; calls the .NET API with the **user's own token** (never a
+      shared service token); structured JSON search requests; API validates (allow-listed
+      fields / operators, names → IDs) and adds DAC; no ES access; per-user memory.
+      Fallback if short on time: a simple text → filters parser with the same JSON format
+- [ ] README with architecture diagram + measured results (+ sync design evolution: polling →
+      direct indexing → CDC)
 - [ ] Final resume bullets
 
 ### Future Work (not planned now)
@@ -259,7 +327,8 @@ Line splits; attachments as child documents; custom attributes (nested key-value
 synonyms; "Why can I see this?" panel; rule-level direction override;
 users in multiple tenants; per-tenant scoped ES API keys; type-specific stakeholder rules
 (`Stakeholder:Approver`); demo custom rule attribute (custom trees default to Down);
-per-tenant display names.
+per-tenant display names; multi-currency (base-currency amount + exchange rates);
+tree node moves (rebuild `pathIds` via update-by-query).
 
 ## 8. Measured Results (fill in as you go)
 | Metric | Value |
@@ -275,7 +344,8 @@ per-tenant display names.
 ## 9. Session Log (newest first)
 | Date | What was done | Next step | Open issues |
 |---|---|---|---|
-| 2026-12-10 | ES mapping designed in 7 groups + 5 example documents (one per type) and committed as `es/tenant-template/index_v1.json` (132 fields): `document` object (platform) + per-type objects (teams) + opt-in `allText`; strict everywhere; scaled_float money; codes/names text+keyword; view-only stakeholder names; trees `{mapped, pathIds}`; derived fields + touch-dependents rule; global search with explicit boosts in `SearchFieldBoost` and DAC-filtered per-type counts; no API bypass; production replica/snapshot tiers documented. ADR-001/002/003 updated; ADR-004 split out (search index + global search). Recalled interview stories: 5.5→7 mapping-type removal, dotted custom-attribute names, dynamic mapping at GEP | Data generator design | docTypeId long vs integer (ADR aligned to long); indexer error classification to discuss |
+| 2026-12-11 | Data generator designed (6 decisions): Acme 100k dev / 1M showcase, Globex 10k; category ~60K / org ~5K / region ~300 nodes; 1,000 users, 3,000 suppliers, 60K items; P2P chain mix; USD only; fixed seed; SQL first, bulk insert as the one documented write-path exception. Hidden technical root + business root + ZZ-Test branch; 14 leak-test users and 188 planted documents with exact expected counts (`docs/test-data.md`). Chatbot security design (Phase 3 agent via the API with the user's token). Phase 2 estimate ~5–7 weeks. ADR-001..004 updated (incident wording generic, example values, node moves not supported, generator exception, technical root); employer names removed from this file; glossary added | Review test-data.md → reference data → Globex → generator build. Targets set: Phase 1 ~Dec 28, Phase 2 core Jan 31, rest Feb+ | Indexer flow + search API shape still to design; confirm reference-data rules match test-data.md section 4 |
+| 2026-12-10 | ES mapping designed in 7 groups + 5 example documents (one per type) and committed as `es/tenant-template/index_v1.json` (132 fields): `document` object (platform) + per-type objects (teams) + opt-in `allText`; strict everywhere; scaled_float money; codes/names text+keyword; view-only stakeholder names; trees `{mapped, pathIds}`; derived fields + touch-dependents rule; global search with explicit boosts in `SearchFieldBoost` and DAC-filtered per-type counts; no API bypass; production replica/snapshot tiers documented. ADR-001/002/003 updated; ADR-004 split out (search index + global search). Recalled interview stories: 5.5→7 mapping-type removal, dotted custom-attribute names, dynamic mapping (from past experience) | Data generator design | docTypeId long vs integer (ADR aligned to long); indexer error classification to discuss |
 | 2026-12-09 | Full tenant SQL schema done. 003_users_access with a redesigned rule engine (priority rules + ShouldHave/MustNotHave activity conditions, optional default, RuleAttribute UserRef/Tree/FixedValue, row-based DocumentTypeSetting tree-only via composite FK, readable view) + 17 checks; UserLogin Status→IsActive migration; 004 Document + links and 005 five doc types (header composite key, DocumentSubType, LineId, DATE business dates, LineNumber) + 15 checks; ADR-001/002/003 updated | ES mapping design + data generator design | none |
 | 2026-12-08 | First code. TenantConfig schema + 8 PASS/FAIL safeguard checks; Tenant_Acme created (SIMPLE recovery, snapshot reads); template 001_masters (DocTypeKey in DB, global Status + DocumentType_Status, Supplier/Item IsActive, UoM master) and 002_trees (one root, no self-parent, loop-prevention triggers as a deliberate exception) + 7 tree checks; .gitattributes; ADR-001/002 updated. ~9 commits pushed | Session 1: ES mapping design → 003_users_access | none |
 | 2026-12-07 | Reviewed and accepted ADR-001 to 003 (committed + pushed). Key changes: GlobalUserId (TenantId×10^10+UserId), DbServer/SearchCluster tables with AES-GCM encrypted passwords, touch rule + RowVersion as ES version, stakeholderTypeKey, linkedDocuments, creatorName indexed, deleted docs removed from ES, single root per tree, rules ES-only (no SQL compiler), platform boundary, CustomRuleAttribute, user status handling, TTLs 60/15 min | Update context files; SQL scripts for TenantConfig | ADR-001 TenantId limit line; .gitattributes |

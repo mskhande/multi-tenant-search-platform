@@ -1,7 +1,7 @@
 # ADR-001: Tenancy Model
 
 - **Status:** Accepted
-- **Date:** 2026-12-06 (proposed), 2026-12-07 (accepted), 2026-12-09, 2026-12-10 (updated)
+- **Date:** 2026-12-06 (proposed), 2026-12-07 (accepted), 2026-12-09, 2026-12-10 (updated), 2026-12-11 (reference fix, dev-only login)
 - **Decider:** Manas Khande
 
 ## Context
@@ -64,7 +64,7 @@ UserLogin
   tenant moves to a dedicated cluster by changing `SearchClusterId` (config only, no code).
   The same applies to SQL via `DbServerId`.
 - Per-tenant search tuning lives in the tenant's own database (e.g. `SearchFieldBoost`,
-  ADR-003), not in `TenantConfig`.
+  ADR-004), not in `TenantConfig`.
 
 ### User identity: GlobalUserId
 
@@ -182,6 +182,10 @@ acme_v1 (index)            -> alias: acme
   only `TenantResolver` and auth code read it.
 - The tenant is always taken from the caller's token, never from the request body.
   Only the provisioning tool sets a TenantId explicitly (first admin of a new tenant).
+- **Dev-only login endpoint** (email -> token for that one user, for demos and tests without a
+  UI) is registered only in the Development environment and never deployed. It issues the
+  same identity-only token (`tenantId` + `globalUserId`) as the real login: one user, never a
+  generic or shared token.
 
 ## Out of Scope
 - One user belonging to multiple tenants.

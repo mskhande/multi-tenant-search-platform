@@ -1,7 +1,7 @@
 # ADR-004: Search Index and Global Search
 
 - **Status:** Accepted
-- **Date:** 2026-12-10 (split out of ADR-002 and ADR-003; decisions from the ES mapping session)
+- **Date:** 2026-12-10 (split out of ADR-002 and ADR-003; decisions from the ES mapping session); 2026-12-11 (example values, node moves)
 - **Decider:** Manas Khande
 
 ## Context
@@ -38,14 +38,14 @@ The full mapping is `es/tenant-template/index_v1.json`.
 {
   "document": {
     "documentId": 2001,
-    "documentCode": "PO-2026-00041",
+    "documentCode": "PO-2026-000041",
     "docTypeId": 2,
     "documentName": "Laptops and bags for new joiners",
     "statusId": 5, "statusName": "Sent to Supplier",
     "subTypeId": 1, "subTypeName": "Standard",
     "creatorId": 10000000012, "creatorName": "Amit Kulkarni",
     "modifiedBy": 10000000012, "modifiedByName": "Amit Kulkarni",
-    "currency": "INR",
+    "currency": "USD",
     "totalAmount": 287920.0000,
     "revisionNo": 0,
     "createdOn": "2026-12-03T08:00:00Z",
@@ -105,7 +105,7 @@ The full mapping is `es/tenant-template/index_v1.json`.
 - **Names** (`documentName`, `statusName`, `creatorName`, `supplier.name`, `mapped.name`,
   `item.name`, ...) -> `text` + `.keyword` (sorting, facets).
 - **Codes** (`documentCode`, `supplierInvoiceNumber`, `deliveryNoteNumber`, `clauseCode`) ->
-  `text` + `.keyword` with a lowercase normalizer: `"00123"` finds `PO-2026-00123` through the
+  `text` + `.keyword` with a lowercase normalizer: `"000123"` finds `PO-2026-000123` through the
   text field; `documentCode.keyword` gives exact, case-insensitive matches.
 - Long free text (`justification`, line `description`, `rejectionReason`, clause `title`) ->
   `text`. `clauseText` -> its own `text` field, not copied to `allText` (long legal text would
@@ -291,7 +291,9 @@ SearchFieldBoost        (tenant DB)
   view-only names may stay stale.
 - **Renaming a master value or tree node** (status, sub-type, supplier, item, category /
   organisation / region) requires update-by-query on documents with that ID.
-- **Moving a node** to a new parent requires rebuilding `pathIds` for documents under it.
+- **Node moves are not supported** (Phase 1): a node's parent is fixed after creation, so
+  `pathIds` never go stale. Supporting moves later means rebuilding `pathIds` (update-by-query)
+  for every document under the moved node.
 - **Frequently updated documents** are re-indexed often: a contract's `spendToDate`, a PO's
   received / invoiced quantities, and every touch of a dependent (ADR-002).
 - **Adding a field is a deliberate step** for product teams (mapping update before release);

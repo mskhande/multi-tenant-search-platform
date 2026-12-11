@@ -1,7 +1,7 @@
 # ADR-003: Access Control Model
 
 - **Status:** Accepted
-- **Date:** 2026-12-06 (proposed), 2026-12-07 (accepted), 2026-12-09, 2026-12-10 (updated; global search moved to ADR-004)
+- **Date:** 2026-12-06 (proposed), 2026-12-07 (accepted), 2026-12-09, 2026-12-10 (updated; global search moved to ADR-004), 2026-12-11 (context wording, technical root, test branch)
 - **Decider:** Manas Khande
 
 ## Context
@@ -10,9 +10,9 @@ Users must see only the documents they are entitled to, both in search and when 
 document. Access depends on who created a document, who is a stakeholder on it, and where it
 sits in three hierarchies (Category, Organisation, Region).
 
-Lessons from a past production incident shape this design: a shared generic auth token with
-wrong permissions caused wrong access-control results to be cached, and standard users saw
-admin-level data across tenants for about a year. Hence: no hidden defaults, least privilege,
+Lessons from past production experience shape this design: a shared generic auth token with
+wrong permissions can cause wrong access-control results to be cached and silently widen
+access. Hence: no hidden defaults, least privilege,
 empty values never mean "everything", and every access result must be traceable.
 
 ## Scope
@@ -148,12 +148,26 @@ Example tree `Asia(1) > India(2) > Mumbai(3), Delhi(4)`, user granted Mumbai, di
 | Asia | [1] | [1] | no | yes | yes |
 | Delhi | [4] | [1,2,4] | no | no | **no** |
 
-### Tree roots and tenant admin
+### Tree roots, test branch and admins
 
-- Each tree table has **exactly one root** (`All Categories`, `All Organisations`, `Global`),
-  created during tenant provisioning and never deleted (filtered unique index; loops are
-  blocked by a trigger, see ADR-002).
-- **Tenant admin** = a rule with grants on the three roots. No special query path.
+```
+Root                  (L1, technical, hidden; nothing is ever mapped to it)
+├── All Categories    (L2, business root; the UI shows the tree from here)
+│   └── ...           (real data)
+└── ZZ-Test           (L2, planted test data; hidden from the UI)
+```
+(`All Organisations` and `Global` for the other two trees.)
+
+- Each tree table has **exactly one root**: a hidden technical node, created during tenant
+  provisioning and never deleted (filtered unique index; loops are blocked by a trigger, see
+  ADR-002).
+- Under it: the **business root**, which users see and map documents to, and **`ZZ-Test`**,
+  which holds planted test data for the leak tests (`docs/test-data.md`). The UI never shows
+  `ZZ-Test`; random and UI-created data are never mapped to it.
+- Because nothing is mapped to the technical root, direction **Both** can never make business
+  documents visible to test users, or test documents visible to business users.
+- **Tenant admin** = grants on the three business roots: all business data, no test data.
+  **Platform admin** = grants on the three technical roots: everything. No special query path.
 
 ### Edge cases (fail safe)
 
@@ -185,7 +199,9 @@ Expression -> parse -> syntax tree -> Elasticsearch bool filter
   user's grants and GlobalUserId fill in the values.
 - **Search and lists:** access filter attached to every query.
 - **Opening a document:** access check API runs `ids = [documentId]` + access filter in ES.
-  Found -> allowed; not found -> 403.
+  Found -> allowed; not found -> 403. Endpoint: `GET /api/documents/{documentId}/access`
+  (200 / 403, 401 for an inactive user or bad token). The leak tests call it for every test
+  user; the Phase 3 UI calls the same endpoint when a document is opened.
 - **Right after creation:** the access check is skipped for the creator (the document may not
   be indexed yet; the save response returns the saved document).
 - The central query builder is the only code that builds access filters or ES queries.
@@ -284,6 +300,10 @@ manages the cache) are **two components inside one service**, not separate servi
 - Deactivated user is denied on the next request
 - A second root node is rejected by the database
 - Global search counts per document type include only documents the user can see
+
+The test users, planted documents and expected counts are specified in `docs/test-data.md`.
+Expected counts are known by construction (planted data), never calculated by a second
+implementation of the rules.
 
 **Index consistency checker:** periodically samples documents and compares SQL with ES.
 It checks that every `mapped.id` appears in `pathIds`, that no configured dimension is empty,

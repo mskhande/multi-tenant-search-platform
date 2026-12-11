@@ -1,7 +1,7 @@
 # ADR-002: Document Model and Search Index Design
 
 - **Status:** Accepted
-- **Date:** 2026-12-06 (proposed), 2026-12-07 (accepted), 2026-12-09, 2026-12-10 (updated; search index moved to ADR-004)
+- **Date:** 2026-12-06 (proposed), 2026-12-07 (accepted), 2026-12-09, 2026-12-10 (updated; search index moved to ADR-004), 2026-12-11 (data generator exception, technical root, currency)
 - **Decider:** Manas Khande
 
 ## Context
@@ -80,7 +80,9 @@ Category / Organisation / Region      (three separate tables, same shape)
 ```
 
 **Tree rules** (enforced by the database, tested by `tests/002_tree_checks.sql`):
-- Exactly one root per tree (filtered unique index on `ParentId IS NULL`).
+- Exactly one root per tree (filtered unique index on `ParentId IS NULL`). The root is a hidden
+  technical node; the business root and the test branch sit under it (ADR-003).
+- A node's parent is fixed after creation (node moves are not supported; ADR-004).
 - A node cannot be its own parent (CHECK).
 - No loops: a trigger on each tree table walks up from the new parent and rejects any
   change that would put a node under its own descendant.
@@ -181,6 +183,14 @@ ContractLine --> PurchaseOrderLine <-- RequisitionLine (source)
   - Prevent: all document writes go through one write path (`DocumentRepository.SaveAsync`).
   - Detect: a build test changes only a line and asserts `RowVersion` changed.
   - Recover: the index consistency checker (Phase 2) re-queues any mismatched document.
+- **The only exception: the data generator (first load).** It bulk-inserts complete documents
+  table by table (`SqlBulkCopy`, IDs assigned by the generator with `KeepIdentity`), because
+  1M documents through `SaveAsync` would take hours. This is safe because a first load has no
+  changes to touch: every document is inserted complete and SQL sets `RowVersion` on insert.
+  Foreign keys, CHECK constraints and tree triggers still apply (trees are inserted level by
+  level so the triggers fire); the SQL check scripts are run afterwards, and Elasticsearch is
+  then built from SQL by the bulk loader. Run only with CDC disabled. The application and the
+  UI always use `SaveAsync`.
 - **Deletes:** when `IsDeleted = 1`, the indexer deletes the document from ES (versioned
   with `RowVersion`). Search never shows deleted documents, so there is no `isDeleted`
   filter to forget. The indexer always re-reads current state from SQL, so a late old
@@ -221,5 +231,7 @@ field-by-field mapping is `es/tenant-template/index_v1.json`.
 
 ## Future Work
 - Line splits (cost-centre allocation under lines).
+- Multi-currency: a base-currency amount per document plus an exchange-rate table, so amount
+  filters and sorting work across currencies (Phase 1 data is USD only).
 - Per-tenant display names for document types and statuses.
 - Search-index future work (attachments, custom attributes, analyzers): see ADR-004.
