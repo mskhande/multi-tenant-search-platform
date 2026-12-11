@@ -266,7 +266,8 @@ manages the cache) are **two components inside one service**, not separate servi
 - **Invalidation**, triggered by CDC events from the existing Debezium pipeline:
   - Rule, condition, attribute or setting change -> delete `rules:{tenantId}` and `dac:{tenantId}`
   - User's activities, grants or IsActive change -> `HDEL dac:{tenantId} {globalUserId}`
-  - Tree node moved -> delete `dac:{tenantId}`
+  - Tree changes need no invalidation: node moves are not supported (ADR-004), and adding a
+    node changes nothing in a cached filter (it holds grant IDs and their fixed ancestors)
 - TTL is a safety net in case an invalidation is missed.
 - A failed, empty or unreadable cache entry means deny, never "no filter".
 - Redis is never exposed publicly and requires a password (`.env`); TLS in production.
