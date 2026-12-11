@@ -1,6 +1,7 @@
 # Test Data Specification
 
-- **Status:** Draft for review (2026-12-11; review fixes: sequence, tree mappings, helper users, status name, admin counts)
+- **Status:** Draft for review (2026-12-11; review fixes: sequence, tree mappings, helper users, status name, admin counts;
+  2026-12-12: rules per document type, full token names, missing-mapping tests moved to Organisation)
 - **Owner:** Manas Khande
 - **Related:** ADR-002 (data generator exception), ADR-003 (access rules, leak tests)
 
@@ -106,15 +107,21 @@ Short names below: **ZZ** = `ZZ-Test` (L2), **A**, **A1**, **A1a**, **B**, **B1*
 
 ## 4. Access rules assumed (reference data)
 
-Same pattern for every document type (activity names `{Type} Full / Semi / Admin / Restricted`):
+Same three priorities for every document type (activity names `{Type} Full / Semi / Admin / Restricted`);
+the trees checked by priority 1 differ per type:
 
 | Priority | Activity condition | Expression |
 |---|---|---|
-| 1 | has `Full` or `Admin`, and NOT `Restricted` | `Creator \| Stakeholder \| (Cat & Org & Reg)` |
+| 1 | has `Full` or `Admin`, and NOT `Restricted` | REQ, GR, INV: `Creator \| Stakeholder \| Organisation` |
+| | | PO: `Creator \| Stakeholder \| (Category & Organisation)` |
+| | | Contract: `Creator \| Stakeholder \| (Category & Organisation & Region)` |
 | 2 | has `Semi` | `Creator \| Stakeholder` |
 | Default | none | `Creator` |
 
-Direction: **Contract x Region = Both**; everything else Down.
+Direction: **Contract = Both on all three trees**; everything else Down.
+
+Organisation is the one tree every type's rule uses, so the "missing mapping" and "missing grant"
+tests (P06, #11) are built on Organisation. Region-specific behaviour is proven with Contracts (#6).
 
 ## 5. Test users
 
@@ -134,7 +141,7 @@ Emails `zz.<name>@acme.test`. Grants "x3" means the same node in all three trees
 | 8 | Filler (keeps the numbering; the Globex twin lives in Globex) | none | none | **0** |
 | 9 | Area admin | PO Full | ZZ x3 | 1 |
 | 10 | Multi-activity user | PO Full + PO Semi | A x3 | 1 |
-| 11 | Missing-grant buyer | PO Full | category A, org A, **no region** | 1 |
+| 11 | Missing-grant buyer | PO Full | category A, region A, **no org** | 1 |
 | 12 | Mixed-level buyer | PO Full | A and B1, x3 | 1 |
 | 13 | PO-only user | PO Full (no invoice activities) | A x3 | 1 |
 | 14 | Tenant admin | `Admin` for all 5 types | business roots x3 | 1 |
@@ -166,7 +173,7 @@ must exist exactly like this in the reference data.
 | P03 | 5 | A1a | A1a | A1a | grandchild of A |
 | P04 | 5 | ZZ | ZZ | ZZ | parent of A |
 | P05 | 25 | A | **B** | A | wrong org |
-| P06 | 8 | A | A | **none** | missing region mapping |
+| P06 | 8 | A | **none** | A | missing org mapping |
 | P07 | 12 | B | B | B | |
 | P08 | 9 | B1 | B1 | B1 | |
 | P09 | 4 | B1a | B1a | B1a | |
@@ -184,7 +191,7 @@ must exist exactly like this in the reference data.
 | I01 | 6 | A | A | A | |
 | I02 | 2 | B2 | B2 | B2 | creator = #13 PO-only user |
 
-**Contracts: 25** (category A, org A; region varies; Contract x Region = Both)
+**Contracts: 25** (category A, org A; region varies; Contract = Both on all three trees)
 
 | Group | Count | Region |
 |---|---|---|
@@ -216,8 +223,9 @@ must exist exactly like this in the reference data.
 
 - Admin counts (#1, #14) use a fresh SQL count per document type at test time (a plain
   structural count, not a rule evaluation), so they stay correct as other data changes:
-  - **Platform admin:** documents with `IsDeleted = 0` **and** at least one mapping in each of
-    `Document_Category`, `Document_Organisation` and `Document_Region`.
+  - **Platform admin:** documents with `IsDeleted = 0` **and** at least one mapping in each tree
+    the type's priority-1 rule uses: REQ / GR / INV `Document_Organisation`; PO
+    `Document_Category` + `Document_Organisation`; Contract all three.
   - **Tenant admin:** the same, **minus** documents with any mapping to a `ZZ-Test` node.
   - Example: 250,155 POs in SQL -> platform admin 250,147 (all but P06) -> tenant admin
     250,000 (no planted POs).
