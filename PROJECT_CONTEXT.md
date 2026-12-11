@@ -285,7 +285,7 @@ Client → .NET Web API ──(writes)──> Tenant DB (one per tenant)
 - [x] Reference data design (Dec 12) + 003 `MustHave` → `ConditionType` + 006 tenant settings
       (DocumentNumbering, SearchFieldBoost) + 007 reference data → 39 tables, 73 checks passing
       in Tenant_Acme; test-data.md updated (per-type rules, org-based missing tests)
-- [ ] Credential encryption (AES-GCM) + ops console tool (first to move to Feb if Phase 1 slips)
+- [ ] Credential encryption (AES-GCM) + ops console tool (moved to February on Dec 12)
 - [x] Second tenant (`Tenant_Globex`) from the same template (Dec 12: `sql/tenants/globex/000`
       + template 001–007; 65 tenant checks passing)
 - [ ] Data generator build per `docs/test-data.md` (Acme 100k dev / 1M showcase, Globex 10k)
@@ -304,14 +304,17 @@ Client → .NET Web API ──(writes)──> Tenant DB (one per tenant)
 1. ✅ 003_users_access  2. ✅ 004 + 005  3. ✅ ES mapping design  4. ✅ Data generator design
 5. ✅ Reference data (006 + 007)
 6. ✅ Tenant_Globex
-→ NEXT: 7–9. Generator build (test-data.md parts explained when reached) → 10. ES index + bulk load
-   → 11–12. Rule engine → 13–14. Search API → 15. Leak tests. Credential encryption → February.
-   (setup, Bogus + seed, trees level by level, users, documents, planted data, first 1M run)
-7. ES index + aliases + first bulk load (shared search-document builder)
-8–9. Rule engine (parser + ES compiler)  10. Credential encryption + ops tool
-11–12. Search API + global search + document-open check + dev login + `.http` demo
-13. Leak test suite → Phase 1 done
-Protect sessions 8–13 (the core proof). If slipping: move session 10 to February.
+→ NEXT: 7. Generator 1: setup, Bogus + seed, safety checks, trees level by level, users,
+   suppliers, items
+8. Generator 2: random documents + chains, first 100k Acme run, post-load checks
+9. Generator 3: ZZ-Test, test users, planted documents, Globex 10k, 1M run + `.bak`
+   (test-data.md parts explained when reached)
+10. ES index + aliases + first bulk load (shared search-document builder)
+11–12. Rule engine (parser + ES compiler)
+13–14. Search API + global search + document-open check + dev login + `.http` demo
+15. Leak test suite → Phase 1 done
+Credential encryption + ops tool → February (decided Dec 12).
+Protect sessions 10–15 (the core proof). If slipping further, trim generator realism first.
 Machine: Windows, 16 GB RAM, ~500 GB free. Before the 1M run: SQL Server max memory ~4 GB,
 WSL/Docker memory cap ~10–12 GB (`.wslconfig`). Never `docker compose down -v` (deletes data).
 
