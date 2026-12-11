@@ -2,7 +2,7 @@
    tenant-template/tests/003_users_access_checks.sql
    Proves the rules in 003_users_access.sql work.
    - Run in a Tenant_ database. Uses RESERVED TEST IDs / names
-     (DocTypeId 990, ActivityId 990-991, RuleAttributeId 250-254,
+     (DocTypeId 990, ActivityId 990-992, RuleAttributeId 250-254,
      UserIds 9999999001+, '__TEST' names), so it works on empty or
      loaded databases.
    - Everything runs in one transaction and is rolled back.
@@ -30,7 +30,7 @@ BEGIN TRAN;
 
 /* ---- Setup ------------------------------------------------------- */
 INSERT INTO dbo.DocumentType (DocTypeId, DocTypeKey, DocTypeName) VALUES (990, N'__testDoc', N'__TEST Doc');
-INSERT INTO dbo.Activity (ActivityId, ActivityName) VALUES (990, N'__TEST ActA'), (991, N'__TEST ActB');
+INSERT INTO dbo.Activity (ActivityId, ActivityName) VALUES (990, N'__TEST ActA'), (991, N'__TEST ActB'), (992, N'__TEST ActC');
 
 INSERT INTO dbo.RuleAttribute (RuleAttributeId, Token, Kind, EsField, IsCustom)
 VALUES (250, N'__TEST_UserRef', 1, N'testUserField', 1),
@@ -41,9 +41,9 @@ VALUES (9999999001, @U1, N'__test1@test.local', N'Test', N'One');
 
 INSERT INTO dbo.AccessRule (DocTypeId, Priority, Expression) VALUES (990, 1, N'Creator');
 SET @R1 = SCOPE_IDENTITY();
-INSERT INTO dbo.AccessRule_Activity (RuleId, ActivityId, MustHave)
-VALUES (@R1, 990, 1),    -- should have ActA
-       (@R1, 991, 0);    -- must NOT have ActB
+INSERT INTO dbo.AccessRule_Activity (RuleId, ActivityId, ConditionType)
+VALUES (@R1, 990, 1),    -- AnyOf: ActA
+       (@R1, 991, 2);    -- NoneOf: ActB
 
 PRINT '--- Users & access checks ---';
 
@@ -203,7 +203,7 @@ END CATCH
 
 /* ---- CHECK 14: deleting an activity used by a rule ---------------- */
 BEGIN TRY
-    DELETE FROM dbo.Activity WHERE ActivityId = 991;   -- used only as a MustNotHave condition
+    DELETE FROM dbo.Activity WHERE ActivityId = 991;   -- used only as a NoneOf condition
     PRINT 'FAIL  Activity used by a rule was DELETED'; SET @Failures += 1;
 END TRY
 BEGIN CATCH
@@ -220,11 +220,22 @@ IF NOT EXISTS (SELECT 1 FROM dbo.AccessRule r
 ELSE BEGIN PRINT 'FAIL  A default rule has activity conditions'; SET @Failures += 1; END
 
 /* ---- CHECK 16: readable view shows the lists ---------------------- */
-SELECT @Val = ISNULL(ShouldHaveAny, N'') + N' | ' + ISNULL(MustNotHave, N'')
+SELECT @Val = ISNULL(AnyOf, N'') + N' | ' + ISNULL(NoneOf, N'')
 FROM dbo.vw_AccessRule WHERE RuleId = @R1;
 IF @Val = N'__TEST ActA | __TEST ActB'
-    PRINT 'PASS  vw_AccessRule shows ShouldHave / MustNotHave';
+    PRINT 'PASS  vw_AccessRule shows AnyOf / NoneOf';
 ELSE BEGIN PRINT 'FAIL  vw_AccessRule shows: ' + ISNULL(@Val, N'(nothing)'); SET @Failures += 1; END
+
+/* ---- CHECK 17: unknown ConditionType (3) -------------------------- */
+BEGIN TRY
+    INSERT INTO dbo.AccessRule_Activity (RuleId, ActivityId, ConditionType) VALUES (@R1, 992, 3);
+    PRINT 'FAIL  ConditionType 3 was ACCEPTED'; SET @Failures += 1;
+END TRY
+BEGIN CATCH
+    IF ERROR_MESSAGE() LIKE '%CK_AccessRule_Activity_ConditionType%'
+        PRINT 'PASS  Unknown ConditionType blocked          (CK_AccessRule_Activity_ConditionType)';
+    ELSE BEGIN PRINT 'FAIL  ConditionType - unexpected error: ' + ERROR_MESSAGE(); SET @Failures += 1; END
+END CATCH
 
 ROLLBACK;   -- remove all test rows
 
