@@ -13,6 +13,10 @@ The data generator builds two things in one run:
 
 ## 1. Generation rules
 
+- **Safety:** `--tenant` is required (exact `==` match on the tenant name, no default) and must be
+  in the generator's allow-list of test tenants. The first load runs only on a tenant with no
+  users and no documents (reference data from `007_reference_data.sql` must already be there).
+  Real tenants never get test data (ADR-001).
 - **Fixed seed** (`--seed`, default 42): every run produces identical data.
 - **SQL first.** Elasticsearch is built afterwards from SQL by the bulk loader.
 - **Bulk insert** (`SqlBulkCopy`), the documented exception to the one write path (ADR-002).
@@ -28,6 +32,7 @@ The data generator builds two things in one run:
     (`DBCC CHECKIDENT ... NORESEED`)
   - every random document has at least one mapping in each of the three trees
   - no random document is mapped to the technical root or a `ZZ-Test` node
+  - `DocumentNumbering.NextNumber` (current year) > the highest number used in that year's codes
 - **Sizes:** `--docs` setting. Dev default: Acme 100k. Showcase: Acme 1M. Globex: 10k.
 - The 1M dataset is generated once and kept (backup with a SQL `.bak` after generating).
   Mapping changes are tried on Globex first, then Acme is reindexed.
@@ -69,7 +74,8 @@ The data generator builds two things in one run:
 - **Amounts:** all **USD** (multi-currency is future work). Mostly small with a long tail.
   Lines per document: mostly 1-3, up to 20.
 - **Statuses** always match the chain stage (e.g. a REQ with a PO is Approved or Closed).
-- **Codes:** `REQ-2026-000123` (type prefix, document year, 6-digit number per type per year).
+- **Codes:** `REQ-2026-000123` (prefix from `DocumentNumbering`, **creation** year, 6-digit number per
+  type per year).
 - **Supplier invoice numbers** in mixed formats per supplier (`INV/24-25/0012`, `2026-AB-77`,
   `DL778213`).
 - **Search text:** justifications and line descriptions from templates
