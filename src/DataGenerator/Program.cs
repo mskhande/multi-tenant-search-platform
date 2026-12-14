@@ -7,10 +7,10 @@ try
     var options = GeneratorOptions.Parse(args);
     var tenant = await SafetyChecks.FindTenantAsync(options.Tenant);
 
-    if (options.Reset)
-        throw new NotImplementedException("--reset is built in a later step.");
-
-    await SafetyChecks.EnsureReadyAndEmptyAsync(tenant);
+    // Without --reset the tenant must already be empty.
+    // With --reset it is dropped and rebuilt AFTER the countdown, then checked.
+    if (!options.Reset)
+        await SafetyChecks.EnsureReadyAndEmptyAsync(tenant);
 
     var s = options.Settings;
     Console.WriteLine();
@@ -18,7 +18,16 @@ try
     Console.WriteLine($"Seed   : {options.Seed}    Docs: {options.Docs:N0}");
     Console.WriteLine($"Trees  : category {string.Join(" / ", s.CategoryLevels)} | org {string.Join(" / ", s.OrgLevels)} | region {string.Join(" / ", s.RegionLevels)}");
     Console.WriteLine($"Users  : {s.Users:N0} (+{s.ReservedTestUsers} reserved test IDs)   Suppliers: {s.Suppliers:N0}   Items: {s.Items:N0}");
-    Console.WriteLine("Safety checks: PASSED");
+    if (options.Reset)
+    {
+        Console.ForegroundColor = ConsoleColor.Yellow;
+        Console.WriteLine($"RESET  : will DROP and rebuild {tenant.DatabaseName} and delete its UserLogin rows");
+        Console.ResetColor();
+    }
+    else
+    {
+        Console.WriteLine("Safety checks: PASSED");
+    }
     Console.WriteLine();
 
     for (int i = 10; i > 0; i--)
@@ -28,13 +37,22 @@ try
     }
     Console.WriteLine();
 
-    var data = new GeneratedData();
     var timer = Stopwatch.StartNew();
+
+    if (options.Reset)
+    {
+        await TenantReset.RunAsync(tenant);
+        await SafetyChecks.EnsureReadyAndEmptyAsync(tenant);
+        Console.WriteLine($"Safety checks after reset: PASSED ({timer.Elapsed.TotalSeconds:N1} s)");
+    }
+
+    var data = new GeneratedData();
 
     Console.WriteLine("Trees:");
     await TreeGenerator.RunAsync(options, tenant, data);
-    Console.WriteLine($"Trees done in {timer.Elapsed.TotalSeconds:N1} s. Leaf categories: {data.LeafCategories.Count:N0}");
+    Console.WriteLine($"Trees done. Leaf categories: {data.LeafCategories.Count:N0}");
 
+    Console.WriteLine($"Total time: {timer.Elapsed.TotalSeconds:N1} s");
     Console.WriteLine("Users / suppliers / items: not built yet - stopping here.");
     return 0;
 }
