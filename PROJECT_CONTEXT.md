@@ -32,6 +32,7 @@ full swing from Feb). February onwards: Phase 2 leftovers between course homewor
 | Chatbot (Phase 3) | Python agent + LLM (calls the .NET API only) |
 | Runtime | Docker Compose (local only, no cloud) |
 | SQL tool | VS Code "SQL Server (mssql)" extension (run query: Ctrl+Shift+E; pick the database in the status bar) — SSMS also fine |
+| C# IDE | Visual Studio Community 2026 (free for individuals); terminal: View → Terminal (Ctrl+`) |
 
 ## 3. Architecture (target)
 ```
@@ -177,9 +178,13 @@ Client → .NET Web API ──(writes)──> Tenant DB (one per tenant)
 **Data generator (designed Dec 11; full spec `docs/test-data.md`)**
 - C# + Bogus, fixed seed (`--seed`), `--docs` setting. SQL first; ES built from SQL by the bulk loader.
 - Sizes: Acme 100k (dev) / 1M (showcase, generated once and kept + `.bak`); Globex 10k.
-- Acme: category ~60K nodes (business tree 5 levels), org ~5K (5 levels), region ~300; 1,000
-  users (uneven by role); 3,000 suppliers (80/20, near-duplicate names); 60K items (leaf
-  categories). Globex: small trees, same region tree, 30 users, 100 suppliers, 200 items.
+- Acme: category ~65K nodes (business root + 4 levels: 12 / 160 / 2,800 / 62,000), org ~5K
+  (5 / 40 / 400 / 4,500), region ~300 (6 continents / 40 countries / 250 cities); 1,000 users
+  (uneven by role, UserIds from 16; 1–15 reserved for test users); 3,000 suppliers (80/20,
+  near-duplicate names); 60K items (leaf categories). Globex: small trees, same region tree,
+  30 users, 100 suppliers, 200 items.
+- `src/DataGenerator/tenants.json` = allow-list + sizes. `--reset` (dev only) drops and rebuilds
+  a test tenant from the SQL scripts, then regenerates (same seed = identical data).
 - Chains: 50% full REQ→PO→GR→INV, 30% stopped partway, 15% direct PO, 5% INV without PO;
   20% partial deliveries; 40% of POs linked to a contract.
 - Jan 2024–Dec 2026, growing volume, March spike; USD only; codes `REQ-2026-000123`;
@@ -208,7 +213,7 @@ Client → .NET Web API ──(writes)──> Tenant DB (one per tenant)
 /es
   /tenant-template  index_v1.json (index settings + mapping, same for every tenant)
 /sql
-  /tenantconfig     001_tables.sql + tests/001_safeguards.sql
+  /tenantconfig     001_tables.sql + tests/001_safeguards.sql; 003_dev_tenants.sql (dev only)
   /tenant-template  001..005 schema, 006 tenant settings, 007 reference data (+ tests/)
   /tenants/acme     000_create_database.sql (+ Acme-only data later)
 /docs
@@ -289,6 +294,10 @@ Client → .NET Web API ──(writes)──> Tenant DB (one per tenant)
 - [x] Second tenant (`Tenant_Globex`) from the same template (Dec 12: `sql/tenants/globex/000`
       + template 001–007; 65 tenant checks passing)
 - [ ] Data generator build per `docs/test-data.md` (Acme 100k dev / 1M showcase, Globex 10k)
+  - [x] Part 1 (Dec 14): options + `tenants.json`, safety checks, `--reset`, BulkWriter, trees,
+        suppliers, items, users + UserLogin; 65 tenant checks PASS on loaded Acme
+  - [ ] Part 2: random documents + chains, first 100k run, post-load checks
+  - [ ] Part 3: ZZ-Test branch, test users, planted documents, Globex 10k, 1M run + `.bak`
 - [ ] Shared search-document builder (`BuildSearchDocsAsync`) used by the bulk loader now and
       the Phase 2 indexer later
 - [ ] ES index + aliases + initial bulk load
@@ -304,9 +313,9 @@ Client → .NET Web API ──(writes)──> Tenant DB (one per tenant)
 1. ✅ 003_users_access  2. ✅ 004 + 005  3. ✅ ES mapping design  4. ✅ Data generator design
 5. ✅ Reference data (006 + 007)
 6. ✅ Tenant_Globex
-→ NEXT: 7. Generator 1: setup, Bogus + seed, safety checks, trees level by level, users,
-   suppliers, items
-8. Generator 2: random documents + chains, first 100k Acme run, post-load checks
+7. ✅ Generator 1 (Dec 14): setup, Bogus + seed, safety checks, `--reset`, trees level by level,
+   suppliers, items, users
+→ NEXT: 8. Generator 2: random documents + chains, first 100k Acme run, post-load checks
 9. Generator 3: ZZ-Test, test users, planted documents, Globex 10k, 1M run + `.bak`
    (test-data.md parts explained when reached)
 10. ES index + aliases + first bulk load (shared search-document builder)
@@ -379,6 +388,7 @@ options in the search API (sortable fields, default sort, relevance vs date; wit
 ## 9. Session Log (newest first)
 | Date | What was done | Next step | Open issues |
 |---|---|---|---|
+| 2026-12-14 | Generator part 1 built (C# console, Bogus, `SqlBulkCopy` with CheckConstraints + FireTriggers + KeepIdentity + TableLock, columns mapped by name). Decisions: arguments only (`--tenant` exact and case-sensitive, `--seed` 42, `--docs`, `--reset`) + 10 s summary; `tenants.json` = allow-list + sizes; trees = business root + 4 levels (category 12 / 160 / 2,800 / 62,000, org 5 / 40 / 400 / 4,500), weighted random children with exact level totals, sequential IDs from 3, names in `TreeNames.cs`; region = fixed list 6 / 40 / 250; insert order trees → suppliers → items → users; UserIds 1–15 reserved for test users (one `sp_sequence_get_range`), random users from 16; activities + grants by role; names 60/40 Indian/global; `.example` emails; single-threaded; inline parameterised SQL in the generator (procs vs Dapper vs EF decided with the API). Dev tenants registered in TenantConfig (`003_dev_tenants.sql`, placeholder passwords until encryption). Full Acme load in 7.7 s: 70,219 tree nodes, 3,000 suppliers, 60,000 items, 1,000 users + UserLogin; same data after `--reset` (seed proven); sequence and IDENTITY counters ahead of max; 65 tenant checks PASS on loaded data. Moved C# work to Visual Studio Community 2026; fixed a vulnerable transitive package (`Microsoft.Bcl.Cryptography`). | Session 8: documents + chains, first 100k run | `UserKey` moves to `/Core` (session 10); service categories get goods-style names (parked, polish); stale comments in `003` (Cat/Org/Reg) and TenantConfig `001` (UserLogin Status); add a `.slnx`; Globex run not tried yet |
 | 2026-12-12 | Reference data designed table by table and loaded. Decisions: reference data vs seeded defaults (template script, insert-if-missing, reserved ID ranges); code prefixes moved out of DocumentType into a new `DocumentNumbering` tenant-settings table (prefix + CounterYear + NextNumber, creation year); 11 global statuses + 31 allowed pairs (no Paid; GR uses Received); 8 stakeholder types (+ Observer, On Behalf Of; OBO = stakeholder type, no table); ActivityId = DocTypeId × 1000 + n; tree roots fixed 1/2, ZZ-Test only from the generator in test tenants; generator safety (exact tenant + allow-list + empty DB; prod: DevOps-owned allow-list, pipeline only); `MustHave` renamed `ConditionType` (AnyOf/NoneOf, AllOf possible); full token names; per-type rules (REQ/GR/INV Org, PO Cat+Org, Contract all 3, Contract Both on all trees); tree shape contract; RuleId plain IDENTITY. Scripts: 003 fix (18 checks), 006 tenant settings (8), 007 reference data (17) → 39 tables, 73 checks. test-data.md: P06 / #11 moved to Organisation, counts unchanged. ADR-001..004 updated. Then `Tenant_Globex` created from the same template (000 + 001–007), 65 tenant checks passing; Acme unaffected by accidental re-runs (re-runnable scripts proven) | Generator build (session 7) | Parked addition = sorting options (search API, later); test-data.md feels hard to read (walk through part by part) |
 | 2026-12-11 | Data generator designed (6 decisions): Acme 100k dev / 1M showcase, Globex 10k; category ~60K / org ~5K / region ~300 nodes; 1,000 users, 3,000 suppliers, 60K items; P2P chain mix; USD only; fixed seed; SQL first, bulk insert as the one documented write-path exception. Hidden technical root + business root + ZZ-Test branch; 14 leak-test users and 188 planted documents with exact expected counts (`docs/test-data.md`). Chatbot security design (Phase 3 agent via the API with the user's token). Phase 2 estimate ~5–7 weeks. ADR-001..004 updated (incident wording generic, example values, node moves not supported, generator exception, technical root); employer names removed from this file; glossary added | Review test-data.md → reference data → Globex → generator build. Targets set: Phase 1 ~Dec 28, Phase 2 core Jan 31, rest Feb+. Review fixes to test-data.md: UserIds via `sp_sequence_get_range` + post-load checks, all random docs mapped to all 3 trees (generator rule only), helper users IsActive = 0, planted POs "Sent to Supplier", exact admin counts | Indexer flow + search API shape still to design; confirm reference-data rules match test-data.md section 4 |
 | 2026-12-10 | ES mapping designed in 7 groups + 5 example documents (one per type) and committed as `es/tenant-template/index_v1.json` (132 fields): `document` object (platform) + per-type objects (teams) + opt-in `allText`; strict everywhere; scaled_float money; codes/names text+keyword; view-only stakeholder names; trees `{mapped, pathIds}`; derived fields + touch-dependents rule; global search with explicit boosts in `SearchFieldBoost` and DAC-filtered per-type counts; no API bypass; production replica/snapshot tiers documented. ADR-001/002/003 updated; ADR-004 split out (search index + global search). Recalled interview stories: 5.5→7 mapping-type removal, dotted custom-attribute names, dynamic mapping (from past experience) | Data generator design | docTypeId long vs integer (ADR aligned to long); indexer error classification to discuss |
