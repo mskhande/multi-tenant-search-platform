@@ -1,7 +1,7 @@
 {
   "Tenant_Acme": {
     "reservedTestUsers": 15,
-    "categoryLevels": [12, 160, 2800, 62000],
+    "categoryLevels": [12, 160, 2800, 62100],
     "orgLevels":      [5, 40, 400, 4500],
     "regionLevels":   [6, 40, 250],
     "users": 1000,
