@@ -1,7 +1,8 @@
 # Test Data Specification
 
 - **Status:** Draft for review (2026-12-11; review fixes: sequence, tree mappings, helper users, status name, admin counts;
-  2026-12-12: rules per document type, full token names, missing-mapping tests moved to Organisation)
+  2026-12-12: rules per document type, full token names, missing-mapping tests moved to Organisation;
+  2026-12-14: generator part 1 built: tree shape, `tenants.json`, `--reset`, reserved UserIds, user activities and grants)
 - **Owner:** Manas Khande
 - **Related:** ADR-002 (data generator exception), ADR-003 (access rules, leak tests)
 
@@ -17,6 +18,12 @@ The data generator builds two things in one run:
   in the generator's allow-list of test tenants. The first load runs only on a tenant with no
   users and no documents (reference data from `007_reference_data.sql` must already be there).
   Real tenants never get test data (ADR-001).
+- **`tenants.json`** (`src/DataGenerator`): the allow-list **and** the sizes per tenant in one file.
+  `--tenant` is the database name (`Tenant_Acme`), matched exactly and case-sensitively; the tenant
+  must also be registered and active in `TenantConfig.dbo.Tenant`.
+- **`--reset` (development only):** drops the test tenant's database, rebuilds it from
+  `000_create_database.sql` + template `001`-`007`, deletes the tenant's `UserLogin` rows, then
+  generates. Same seed = identical data, so a reset loses nothing. Only tenants in `tenants.json`.
 - **Fixed seed** (`--seed`, default 42): every run produces identical data.
 - **SQL first.** Elasticsearch is built afterwards from SQL by the bulk loader.
 - **Bulk insert** (`SqlBulkCopy`), the documented exception to the one write path (ADR-002).
@@ -26,6 +33,9 @@ The data generator builds two things in one run:
   `sp_sequence_get_range` before inserting users, so the sequence moves on and the next user
   created in the app never collides. On a fresh tenant DB the range starts at 1, so test users
   still get fixed UserIds.
+- **Reserved test UserIds:** the first numbers of the range belong to the planted test users
+  (Acme 1-15, Globex 1-3, `reservedTestUsers` in `tenants.json`); random users start after them
+  (Acme: 16). One `sp_sequence_get_range` call reserves both.
 - **Post-load checks** (PASS/FAIL, added to the SQL check script):
   - next value of `UserIdSeq` > `MAX(UserId)`
   - each IDENTITY column (`DocumentId`, `LineId`, tree IDs, ...) is ahead of its highest value
@@ -42,17 +52,30 @@ The data generator builds two things in one run:
 | | Acme | Globex |
 |---|---|---|
 | Documents | 100k dev / 1M showcase | 10k |
-| Category | business tree 5 levels below root, ~60,000 nodes | 2 levels, ~30 |
-| Organisation | 5 levels, ~5,000 nodes | 2 levels, ~8 |
+| Category | business root + 4 levels, ~65,000 nodes (12 / 160 / 2,800 / 62,000) | 2 levels, ~30 |
+| Organisation | business root + 4 levels, ~5,000 nodes (5 / 40 / 400 / 4,500) | 2 levels, ~8 |
 | Region | ~300 nodes (Global > continent > country > city) | same as Acme |
 | Users | 1,000 (uneven by role) | 30 |
 | Suppliers | 3,000 (uneven, a few near-duplicate names) | 100 |
 | Items | 60,000 (one per leaf category on average) | 200 |
 
-- **Trees are uneven** (some branches much larger). Category shape example:
-  1 business root, 12, 150, 2,500, ~57,000 nodes per level.
+- **Trees are uneven** (some branches much larger). Category shape (Acme):
+  1 business root, 12, 160, 2,800, 62,000 nodes per level; children per parent are random
+  (weighted), level totals exact.
 - **Users by role:** requesters ~70%, buyers ~10%, receivers ~10%, AP clerks ~5%,
   approvers / admins ~5%. Buyers create most POs; AP clerks create invoices.
+
+  | Role | Activities | Tree grants (one node per tree; L1 = first level under the business root) |
+  |---|---|---|
+  | Requester | REQ Semi | none (own + stakeholder documents only) |
+  | Buyer | REQ Full, PO Full, CON Full | category L2, org L2, region L1 |
+  | Receiver | GR Full | org L3 |
+  | AP Clerk | INV Full | org L2 |
+  | Approver / admin | Full on all 5 types | category L1, org L1, region L1 |
+
+  If a tenant's tree is shallower (Globex org has 2 levels), the deepest existing level is used.
+  Names: ~60% Indian, ~40% global. Emails: `first.last.{UserId}@{tenant}.example` (reserved
+  domain; the UserId keeps them unique across tenants).
 - **Suppliers:** ~20% of suppliers get ~80% of documents.
 - **Items** point to leaf categories only.
 
