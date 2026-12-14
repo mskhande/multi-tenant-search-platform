@@ -3,6 +3,8 @@ using DataGenerator.Rows;
 
 /// <summary>A leaf category plus the family it belongs to (used to name items).</summary>
 public sealed record LeafCategory(int CategoryId, string Family);
+public enum UserRole { Requester, Buyer, Receiver, ApClerk, Approver }
+public sealed record GeneratedUser(long GlobalUserId, UserRole Role);
 
 /// <summary>
 /// What earlier generators created, kept in memory for later ones
@@ -17,4 +19,5 @@ public sealed class GeneratedData
     public List<LeafCategory> LeafCategories { get; } = [];
     public List<int> SupplierIds { get; } = [];
     public List<ItemRow> Items { get; } = [];
+    public List<GeneratedUser> Users { get; } = [];
 }
