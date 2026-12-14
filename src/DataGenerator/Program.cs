@@ -1,4 +1,6 @@
-﻿using DataGenerator;
+﻿using System.Diagnostics;
+using DataGenerator;
+using DataGenerator.Generators;
 
 try
 {
@@ -26,7 +28,14 @@ try
     }
     Console.WriteLine();
 
-    Console.WriteLine("Generation not built yet - stopping here.");
+    var data = new GeneratedData();
+    var timer = Stopwatch.StartNew();
+
+    Console.WriteLine("Trees:");
+    await TreeGenerator.RunAsync(options, tenant, data);
+    Console.WriteLine($"Trees done in {timer.Elapsed.TotalSeconds:N1} s. Leaf categories: {data.LeafCategories.Count:N0}");
+
+    Console.WriteLine("Users / suppliers / items: not built yet - stopping here.");
     return 0;
 }
 catch (Exception ex)
