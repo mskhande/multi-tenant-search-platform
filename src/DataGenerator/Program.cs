@@ -53,8 +53,10 @@ try
     Console.WriteLine($"Trees done. Leaf categories: {data.LeafCategories.Count:N0}");
     Console.WriteLine("Suppliers:");
     await SupplierGenerator.RunAsync(options, tenant, data);
+    Console.WriteLine("Items:");
+    await ItemGenerator.RunAsync(options, tenant, data);
     Console.WriteLine($"Total time: {timer.Elapsed.TotalSeconds:N1} s");
-    Console.WriteLine("Users / items: not built yet - stopping here.");
+    Console.WriteLine("Users: not built yet - stopping here.");
     return 0;
 }
 catch (Exception ex)

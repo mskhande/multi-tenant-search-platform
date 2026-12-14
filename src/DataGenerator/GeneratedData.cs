@@ -1,4 +1,5 @@
 namespace DataGenerator;
+using DataGenerator.Rows;
 
 /// <summary>A leaf category plus the family it belongs to (used to name items).</summary>
 public sealed record LeafCategory(int CategoryId, string Family);
@@ -15,4 +16,5 @@ public sealed class GeneratedData
     public List<int[]> RegionLevels { get; } = [];
     public List<LeafCategory> LeafCategories { get; } = [];
     public List<int> SupplierIds { get; } = [];
+    public List<ItemRow> Items { get; } = [];
 }
