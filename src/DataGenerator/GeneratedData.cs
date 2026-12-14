@@ -14,4 +14,5 @@ public sealed class GeneratedData
     public List<int[]> OrgLevels { get; } = [];
     public List<int[]> RegionLevels { get; } = [];
     public List<LeafCategory> LeafCategories { get; } = [];
+    public List<int> SupplierIds { get; } = [];
 }
