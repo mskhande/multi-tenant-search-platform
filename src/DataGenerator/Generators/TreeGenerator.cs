@@ -24,6 +24,11 @@ public static class TreeGenerator
         await BuildCategoryAsync(options, conn, data);
         await BuildOrganisationAsync(options, conn, data);
         await BuildRegionAsync(conn, data);
+
+        // Parent / level lookups for users and documents (home org, grants, ancestor mappings).
+        data.CategoryTree = await TreeIndex.LoadAsync(conn, "dbo.Category", "CategoryId", "Category");
+        data.OrgTree = await TreeIndex.LoadAsync(conn, "dbo.Organisation", "OrgId", "Organisation");
+        data.RegionTree = await TreeIndex.LoadAsync(conn, "dbo.Region", "RegionId", "Region");
     }
 
     // ------------------------------ Category ------------------------------
