@@ -1,20 +1,22 @@
 # Multi-Tenant Search & Access Control Platform
 
-**Status: Phase 1 of 3, in progress.** Built in public. This page says plainly what exists today and what is planned.
+**Status: Phase 1 of 3, in progress (target end of December 2026).** Built in public. This page says plainly what exists today and what is planned. No number is claimed before it is measured.
 
-An open-source platform for searching business documents across many client companies (tenants), where every search result is filtered by who the user is and what they are allowed to see. The domain is procure-to-pay (P2P): requisitions, purchase orders, goods receipts, invoices and contracts.
+Search for business documents across many client companies (tenants), where every result, count and "can I open this?" check is filtered by who the user is and what they may see. The domain is procure-to-pay (P2P): requisitions, purchase orders, goods receipts, invoices and contracts.
+
+**In one line:** SQL Server per tenant → Elasticsearch index per tenant, with RBAC + ABAC access rules compiled into Elasticsearch filters and proven by leak tests with exact expected counts.
 
 ![Target architecture](docs/architecture.png)
 
-*The diagram shows the target architecture. Parts marked "planned" are not built yet.*
+*Target architecture. Parts marked "planned" are not built yet.*
 
 ## Key ideas
 
-- **No bypass, not even for admins.** Every query, including search counts and the "can I open this document?" check, carries an access filter. Admins get the same filter with grants on the top of each tree; there is no "skip access" flag.
-- **Access rules compiled to Elasticsearch.** Rules such as `Creator | Stakeholder | (Category & Organisation)` are parsed and turned into an Elasticsearch filter. One compiler, used everywhere.
-- **Up-and-down visibility on large trees.** Category, organisation and region trees (designed for a 65,000-node category tree). Documents store their ancestors, never descendants, so the filter does not grow with the tree.
+- **No bypass, not even for admins.** Every query, including search counts and the document-open check, carries an access filter. Admins get the same filter with grants at the top of each tree; there is no "skip access" flag.
+- **Access rules compiled to Elasticsearch.** Rules such as `Creator | Stakeholder | (Category & Organisation)` are parsed and turned into one Elasticsearch filter. One compiler, used everywhere; rules never run in SQL.
+- **Up-and-down visibility on large trees.** Category, organisation and region trees (a 65,000-node category tree in the test data). Documents store their ancestors, never descendants, so the filter does not grow with the tree: about 8.5 tree IDs per document instead of about 530 (measured on the generated data).
 - **Strict tenant isolation.** One SQL Server database and one Elasticsearch index per tenant. The login token carries identity only (tenant and user), never permissions.
-- **Proof before claims.** Leak tests use planted documents and test users with exact expected counts, so a wrong result is caught as a number mismatch.
+- **Proof before claims.** Leak tests use planted documents and test users with exact expected counts, known by construction, so a wrong result shows up as a number mismatch.
 
 ## What exists today
 
@@ -25,33 +27,46 @@ An open-source platform for searching business documents across many client comp
 | Tenant schema template: 39 tables, 1 sequence, 1 view, 3 triggers | ✅ Built |
 | Reference data (document types, statuses, activities, access rules, tree roots) | ✅ Built |
 | Two tenant databases from the same template (`Tenant_Acme`, `Tenant_Globex`) | ✅ Built |
-| PASS/FAIL SQL check scripts: 73 checks | ✅ All passing |
+| PASS/FAIL SQL check scripts: 67 tenant checks + 8 TenantConfig checks | ✅ All passing |
+| **Data generator** (C# + Bogus, fixed seed, `SqlBulkCopy`, safety checks, `--reset`) | ✅ Built: masters, contracts, P2P chains |
+| Post-load data checks run by the generator: 8 | ✅ All passing |
+| Planted leak-test data (`ZZ-Test` branch, 14 test users, 188 documents) | 🔨 Next |
 | Elasticsearch mapping (`es/tenant-template/index_v1.json`, 132 fields, strict) | ✅ Designed, not yet loaded |
+| Rule engine, search API, leak test suite | ⏳ Planned (Phase 1) |
 | Architecture decisions (ADR-001 to ADR-004) and test-data specification | ✅ Written |
 
-There is no C# code in the repository yet; it starts with the data generator.
+## Measured so far
+
+| Metric | Value |
+|---|---|
+| Documents generated (`Tenant_Acme`, dev size) | 100,007 in 50 s end to end, incl. post-load checks |
+| Master data generated | 70,219 tree nodes, 3,000 suppliers, 60,000 items, 1,000 users in 7.7 s |
+| Repeatability | Same seed → identical data after `--reset` |
+| Search latency, sync lag, leak tests | Not measured yet (Phase 1–2) |
 
 ## Roadmap
 
 **Phase 1: core (target end of December 2026)**
-- Data generator (C# + Bogus, fixed seed): 1M documents, planted leak-test data
-- Elasticsearch index, aliases and first bulk load
-- Rule engine: parser + Elasticsearch compiler
-- Search API, global search with per-type counts, document-open check
-- Leak test suite
+- [x] Tenant schema, reference data, two tenants, SQL checks
+- [x] Data generator: trees, users, suppliers, items, contracts, P2P chains (100k documents)
+- [ ] Planted leak-test data, 1M-document showcase run
+- [ ] Elasticsearch index, aliases and first bulk load
+- [ ] Rule engine: parser + Elasticsearch compiler
+- [ ] Search API, global search with per-type counts, document-open check
+- [ ] Leak test suite
 
-**Phase 2: sync and operations (target January–February 2027)**
+**Phase 2: sync and operations (target end of January 2027)**
 - Change-data capture: SQL Server CDC → Debezium → Redpanda → .NET indexer, using `ROWVERSION` as the Elasticsearch version
-- Measured sync lag
+- Measured sync lag (target p95 < 1 s)
 - Redis cache for rules and per-user access filters, cleared by the same change events
 - k6 load tests on 1M documents (target: p95 < 50 ms with access filters on)
-- MongoDB audit log, zero-downtime reindex, index consistency checker
+- Later: MongoDB audit log, zero-downtime reindex via alias swap, index consistency checker
 
 **Phase 3: UI and agent (from February 2027)**
 - Blazor demo UI with a "log in as" switcher
 - AI search agent (Python + LLM) that calls the API with the user's own token, so it can never see more than the user
 
-Measured results will be added here as they exist. No numbers are claimed before they are measured.
+**Idea, not planned yet:** a second consumer of the same change stream feeding a spend-analytics lakehouse (star schema), with the same access rules applied.
 
 ## Design documents
 
@@ -65,17 +80,34 @@ Measured results will be added here as they exist. No numbers are claimed before
 
 ## Running what exists today
 
-Requirements: Docker Desktop, and a SQL client (VS Code with the "SQL Server (mssql)" extension, or SSMS).
+Requirements: Docker Desktop, .NET 10 SDK, and a SQL client (VS Code with the "SQL Server (mssql)" extension, or SSMS).
 
-1. Copy `.env.example` to `.env` and set your own local passwords.
+1. Copy `.env.example` to `.env` and set your own local password.
 2. Start the containers: `docker compose up -d`
 3. Connect to `localhost,1433` and run, in order:
-   - `sql/tenantconfig/` scripts, then `sql/tenantconfig/tests/`
+   - `sql/tenantconfig/` scripts (001–003), then `sql/tenantconfig/tests/`
    - `sql/tenants/acme/000_create_database.sql`
    - In `Tenant_Acme`: `sql/tenant-template/001` to `007`, then the scripts in `sql/tenant-template/tests/`
-4. Every check script prints PASS or FAIL per check and a summary.
+   - Every check script prints PASS or FAIL per check and a summary.
+4. Generate data (test tenants only; the tenant must be in `src/DataGenerator/tenants.json` and empty):
+   ```
+   dotnet run --project src/DataGenerator -- --tenant Tenant_Acme --docs 100000 --seed 42
+   ```
+   Add `--reset` to drop and rebuild the test tenant first. The generator prints a summary and waits 10 seconds before it starts, runs the post-load checks, and prints demo personas at the end.
 
 All credentials in this repository are local dummies. Never commit a real `.env`.
+
+## Repository layout
+
+```
+docs/                 ADRs, test-data spec, architecture diagram
+es/tenant-template/   Elasticsearch index settings + mapping (same for every tenant)
+sql/tenantconfig/     Tenant routing + user login database
+sql/tenant-template/  Tenant schema 001–007 + PASS/FAIL checks (tests/)
+sql/tenants/          Per-tenant database creation
+sql/dev/              Read-only queries to explore generated data
+src/DataGenerator/    C# fake-data generator
+```
 
 ## Tech stack
 
@@ -83,6 +115,6 @@ All credentials in this repository are local dummies. Never commit a real `.env`
 
 ## About
 
-Built by Manas Khande. It applies lessons from 11+ years of building multi-tenant search and access-control systems in production, redesigned from scratch. All code, schemas and data are original.
+Built by Manas Khande ([LinkedIn](https://www.linkedin.com/in/manas-khande-74033354)). It applies lessons from 11+ years of building multi-tenant search and access-control systems in production, redesigned from scratch. All code, schemas and data are original.
 
 License: MIT
