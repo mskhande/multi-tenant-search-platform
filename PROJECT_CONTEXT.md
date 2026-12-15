@@ -185,11 +185,23 @@ Client → .NET Web API ──(writes)──> Tenant DB (one per tenant)
   30 users, 100 suppliers, 200 items.
 - `src/DataGenerator/tenants.json` = allow-list + sizes. `--reset` (dev only) drops and rebuilds
   a test tenant from the SQL scripts, then regenerates (same seed = identical data).
-- Chains: 50% full REQ→PO→GR→INV, 30% stopped partway, 15% direct PO, 5% INV without PO;
-  20% partial deliveries; 40% of POs linked to a contract.
-- Jan 2024–Dec 2026, growing volume, March spike; USD only; codes `REQ-2026-000123`;
-  mixed supplier invoice number formats; ~2% typos in free text; ~5% invoices
-  `MatchStatus = Disputed`; statuses always match the chain stage.
+- Chains (Dec 15): full REQ→PO→GR→INV 50%, REQ only 15%, REQ→PO 10%, REQ→PO→GR 5%, PO→GR→INV 15%,
+  INV only (Non-PO) 5%; per-type totals are the result (100k run: REQ 23.8k, PO 23.5k, GR 25.3k,
+  INV 24.4k, CON 3k). 20% partial deliveries; ~40% of PO chains link a contract (same supplier, valid
+  dates). Contracts ~3%, generated first, may start Jan 2023.
+- Fixed **as-of date** 2026-12-15 (`tenants.json`): nothing dated after it; chains stop there.
+  Growth 22/33/45% per year, quarter-end ×1.3, March ×1.6. USD only; ~2% typos; ~5% disputed invoices.
+- **Statuses derived from the facts** (existence + received / invoiced quantities); early stages
+  mostly in the last 30 days. Workflow codes as C# enums (`WorkflowCodes.cs`) + table in test-data.md.
+- People: home org + home city per user (memory only); grants = home's ancestor; chains follow the
+  buyer (category branch) and requester (org / city); mild skew; **star buyer "Manas Khande"** (~6% of
+  POs); demo personas printed after each run.
+- Tree mappings: category = lines' categories, org = home org, region = home city; level mix
+  L1 5 / L2 12 / L3 18 / leaf 65 (category, org); contracts higher in region.
+- Codes: inserted as `TMP-{id}`, renumbered in SQL after the load (date order); `NextNumber` past the
+  highest random number; 900k-per-type-per-year guard (planted range 900001+).
+- Batches of 25k documents (`--batch-docs`), whole chains, one transaction each; post-load SQL steps
+  and 8 post-load checks run automatically.
 - Planted test data under `ZZ-Test` (same 4-level branch in all 3 trees): 14 test users,
   188 planted documents (155 PO, 8 invoices, 25 contracts), exact expected counts per user.
   "Missing" tests use Organisation (the tree every rule uses): P06 has no org mapping, user #11
@@ -213,6 +225,7 @@ Client → .NET Web API ──(writes)──> Tenant DB (one per tenant)
 /es
   /tenant-template  index_v1.json (index settings + mapping, same for every tenant)
 /sql
+  /dev              explore_generated_data.sql (read-only checks of generated data)
   /tenantconfig     001_tables.sql + tests/001_safeguards.sql; 003_dev_tenants.sql (dev only)
   /tenant-template  001..005 schema, 006 tenant settings, 007 reference data (+ tests/)
   /tenants/acme     000_create_database.sql (+ Acme-only data later)
@@ -296,8 +309,11 @@ Client → .NET Web API ──(writes)──> Tenant DB (one per tenant)
 - [ ] Data generator build per `docs/test-data.md` (Acme 100k dev / 1M showcase, Globex 10k)
   - [x] Part 1 (Dec 14): options + `tenants.json`, safety checks, `--reset`, BulkWriter, trees,
         suppliers, items, users + UserLogin; 65 tenant checks PASS on loaded Acme
-  - [ ] Part 2: random documents + chains, first 100k run, post-load checks
-  - [ ] Part 3: ZZ-Test branch, test users, planted documents, Globex 10k, 1M run + `.bak`
+  - [x] Part 2 (Dec 15): contracts + chains + batching + code renumbering + post-load checks +
+        personas; DocumentSubType seeded in 007 (checks 18-19); Acme 100k in 50 s, 8 post-load
+        checks + 67 tenant checks PASS
+  - [ ] Part 3: ZZ-Test branch, test users, planted documents, Globex 10k, size profiles + 900k
+        guard check, 1M run + `.bak`
 - [ ] Shared search-document builder (`BuildSearchDocsAsync`) used by the bulk loader now and
       the Phase 2 indexer later
 - [ ] ES index + aliases + initial bulk load
@@ -315,8 +331,8 @@ Client → .NET Web API ──(writes)──> Tenant DB (one per tenant)
 6. ✅ Tenant_Globex
 7. ✅ Generator 1 (Dec 14): setup, Bogus + seed, safety checks, `--reset`, trees level by level,
    suppliers, items, users
-→ NEXT: 8. Generator 2: random documents + chains, first 100k Acme run, post-load checks
-9. Generator 3: ZZ-Test, test users, planted documents, Globex 10k, 1M run + `.bak`
+8. ✅ Generator 2 (Dec 15): design (10 decisions) + build in 4 groups, 100k Acme run
+→ NEXT: 9. Generator 3: ZZ-Test, test users, planted documents, Globex 10k, size profiles, 1M run + `.bak`
    (test-data.md parts explained when reached)
 10. ES index + aliases + first bulk load (shared search-document builder)
 11–12. Rule engine (parser + ES compiler)
@@ -324,6 +340,9 @@ Client → .NET Web API ──(writes)──> Tenant DB (one per tenant)
 15. Leak test suite → Phase 1 done
 Credential encryption + ops tool → February (decided Dec 12).
 Protect sessions 10–15 (the core proof). If slipping further, trim generator realism first.
+Parked from session 8: size profiles + 900k guard (session 9); measure ancestors vs descendants
+with real `pathIds` + ES size (session 10; SQL preview on 100k: ~8.5 vs ~532 IDs per document,
+~62×); query catalogue as the first step of the search API design (sessions 13–14).
 Machine: Windows, 16 GB RAM, ~500 GB free. Before the 1M run: SQL Server max memory ~4 GB,
 WSL/Docker memory cap ~10–12 GB (`.wslconfig`). Never `docker compose down -v` (deletes data).
 
@@ -343,6 +362,8 @@ consistency checker, MongoDB audit log.
 - [ ] Indexer v2: retries, transient vs permanent errors (e.g. strict mapping → DLQ + alert)
 - [ ] Indexer v3: name-change update-by-query (Feb)
 - [ ] Measure sync lag (target p95 < 1s)
+- [ ] Idea: activity simulator (creates REQs, moves open chains forward) through `SaveAsync` →
+      CDC → ES: fresh demo data + live sync-lag demo (instead of a generator top-up mode)
 - [ ] Two-level Redis cache + CDC-driven invalidation (incl. user deactivation)
 - [ ] Zero-downtime reindex via alias swap (Feb)
 - [ ] Index consistency checker (Feb)
@@ -377,7 +398,7 @@ options in the search API (sortable fields, default sort, relevance vs date; wit
 ## 8. Measured Results (fill in as you go)
 | Metric | Value |
 |---|---|
-| Tenants / documents in SQL | |
+| Tenants / documents in SQL | Acme 100,007 (dev, 50 s end to end); 1M showcase: session 9 |
 | ES sync lag (p95) | |
 | Search latency (p95) | |
 | Throughput (req/s) | |
@@ -388,6 +409,7 @@ options in the search API (sortable fields, default sort, relevance vs date; wit
 ## 9. Session Log (newest first)
 | Date | What was done | Next step | Open issues |
 |---|---|---|---|
+| 2026-12-15 | Generator part 2. Design (10 decisions): chain mix is the truth (per-type totals = result); DocumentSubType seeded in 007 (template, not generator); fixed as-of date 2026-12-15, growth 22/33/45, quarter-end spikes, chains stop at as-of (freshness later via an activity simulator through SaveAsync, not top-ups); amounts / lines defaults; statuses derived from facts + recent rule, workflow codes as enums; contracts first (from Jan 2023); people with home org / city, derived grants, star buyer Manas Khande, demo personas; tree mappings follow people and lines, level mix L1 5 / L2 12 / L3 18 / leaf 65; codes TMP- then SQL renumber in date order, 900k guard, NextNumber ignores planted range; batches of 25k whole chains, one transaction each. Build: 4 groups (foundation, people, documents, finish) + 007 sub-types + checks 18-19. 65,000+ fix (categoryLevels 62,100 → 65,072 business nodes). Result: Acme 100,007 docs in 50 s, first run without errors, 8 post-load checks + 67 tenant checks PASS. `sql/dev/explore_generated_data.sql` added (per-document levels close to target; pathIds ~8.5 vs ~532 descendants IDs per document). | Session 9: ZZ-Test, test users, planted docs, Globex 10k, size profiles, 1M run + `.bak` | Size profiles + 900k guard (s9); real pathIds/ES measurement (s10); query catalogue (s13–14); busiest AP clerk skew stronger than buyers (kept, realistic); generator code review after s9 |
 | 2026-12-14 | Generator part 1 built (C# console, Bogus, `SqlBulkCopy` with CheckConstraints + FireTriggers + KeepIdentity + TableLock, columns mapped by name). Decisions: arguments only (`--tenant` exact and case-sensitive, `--seed` 42, `--docs`, `--reset`) + 10 s summary; `tenants.json` = allow-list + sizes; trees = business root + 4 levels (category 12 / 160 / 2,800 / 62,000, org 5 / 40 / 400 / 4,500), weighted random children with exact level totals, sequential IDs from 3, names in `TreeNames.cs`; region = fixed list 6 / 40 / 250; insert order trees → suppliers → items → users; UserIds 1–15 reserved for test users (one `sp_sequence_get_range`), random users from 16; activities + grants by role; names 60/40 Indian/global; `.example` emails; single-threaded; inline parameterised SQL in the generator (procs vs Dapper vs EF decided with the API). Dev tenants registered in TenantConfig (`003_dev_tenants.sql`, placeholder passwords until encryption). Full Acme load in 7.7 s: 70,219 tree nodes, 3,000 suppliers, 60,000 items, 1,000 users + UserLogin; same data after `--reset` (seed proven); sequence and IDENTITY counters ahead of max; 65 tenant checks PASS on loaded data. Moved C# work to Visual Studio Community 2026; fixed a vulnerable transitive package (`Microsoft.Bcl.Cryptography`). | Session 8: documents + chains, first 100k run | `UserKey` moves to `/Core` (session 10); service categories get goods-style names (parked, polish); stale comments in `003` (Cat/Org/Reg) and TenantConfig `001` (UserLogin Status); add a `.slnx`; Globex run not tried yet |
 | 2026-12-12 | Reference data designed table by table and loaded. Decisions: reference data vs seeded defaults (template script, insert-if-missing, reserved ID ranges); code prefixes moved out of DocumentType into a new `DocumentNumbering` tenant-settings table (prefix + CounterYear + NextNumber, creation year); 11 global statuses + 31 allowed pairs (no Paid; GR uses Received); 8 stakeholder types (+ Observer, On Behalf Of; OBO = stakeholder type, no table); ActivityId = DocTypeId × 1000 + n; tree roots fixed 1/2, ZZ-Test only from the generator in test tenants; generator safety (exact tenant + allow-list + empty DB; prod: DevOps-owned allow-list, pipeline only); `MustHave` renamed `ConditionType` (AnyOf/NoneOf, AllOf possible); full token names; per-type rules (REQ/GR/INV Org, PO Cat+Org, Contract all 3, Contract Both on all trees); tree shape contract; RuleId plain IDENTITY. Scripts: 003 fix (18 checks), 006 tenant settings (8), 007 reference data (17) → 39 tables, 73 checks. test-data.md: P06 / #11 moved to Organisation, counts unchanged. ADR-001..004 updated. Then `Tenant_Globex` created from the same template (000 + 001–007), 65 tenant checks passing; Acme unaffected by accidental re-runs (re-runnable scripts proven) | Generator build (session 7) | Parked addition = sorting options (search API, later); test-data.md feels hard to read (walk through part by part) |
 | 2026-12-11 | Data generator designed (6 decisions): Acme 100k dev / 1M showcase, Globex 10k; category ~60K / org ~5K / region ~300 nodes; 1,000 users, 3,000 suppliers, 60K items; P2P chain mix; USD only; fixed seed; SQL first, bulk insert as the one documented write-path exception. Hidden technical root + business root + ZZ-Test branch; 14 leak-test users and 188 planted documents with exact expected counts (`docs/test-data.md`). Chatbot security design (Phase 3 agent via the API with the user's token). Phase 2 estimate ~5–7 weeks. ADR-001..004 updated (incident wording generic, example values, node moves not supported, generator exception, technical root); employer names removed from this file; glossary added | Review test-data.md → reference data → Globex → generator build. Targets set: Phase 1 ~Dec 28, Phase 2 core Jan 31, rest Feb+. Review fixes to test-data.md: UserIds via `sp_sequence_get_range` + post-load checks, all random docs mapped to all 3 trees (generator rule only), helper users IsActive = 0, planted POs "Sent to Supplier", exact admin counts | Indexer flow + search API shape still to design; confirm reference-data rules match test-data.md section 4 |

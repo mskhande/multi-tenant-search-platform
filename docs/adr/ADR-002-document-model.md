@@ -1,7 +1,7 @@
 # ADR-002: Document Model and Search Index Design
 
 - **Status:** Accepted
-- **Date:** 2026-12-06 (proposed), 2026-12-07 (accepted), 2026-12-09, 2026-12-10 (updated; search index moved to ADR-004), 2026-12-11 (data generator exception, technical root, currency), 2026-12-12 (reference data, tenant settings, document numbering)
+- **Date:** 2026-12-06 (proposed), 2026-12-07 (accepted), 2026-12-09, 2026-12-10 (updated; search index moved to ADR-004), 2026-12-11 (data generator exception, technical root, currency), 2026-12-12 (reference data, tenant settings, document numbering), 2026-12-15 (sub-types seeded, generator post-load steps)
 - **Decider:** Manas Khande
 
 ## Context
@@ -108,7 +108,11 @@ Filled by `007_reference_data.sql` (template, same script for every tenant):
   DocumentType_Status, StakeholderType, Activity, built-in RuleAttribute rows.
 - **Seeded defaults** (every tenant starts with them and may change its own copy later; one
   database per tenant, so no TenantId column is needed): UoM, tree roots, DocumentTypeSetting,
-  AccessRule + conditions, DocumentNumbering, SearchFieldBoost.
+  AccessRule + conditions, DocumentNumbering, SearchFieldBoost, DocumentSubType.
+- **DocumentSubType defaults** (SubTypeId 1-100 reserved for the template, per type): REQ Goods /
+  Services, PO Standard / Blanket, GR Standard, Invoice PO-based / Non-PO, Contract Supply Agreement /
+  Service Agreement. Seeded by the template (not the generator), so a new real tenant can create
+  documents from day one. `tests/007_reference_data_checks.sql` checks 18-19 guard them.
 - The script only inserts missing rows and never updates existing ones, so a tenant's changes
   survive a re-run. Where a tenant may add rows, the template keeps a reserved ID range
   (e.g. UoMId 1-100) so a future default never collides with a tenant's own row.
@@ -125,8 +129,9 @@ DocumentNumbering            (006_tenant_settings.sql) how new document codes ar
   **creation** year, never a business date (a backdated document must not reset the counter).
   Migrated documents keep their original codes and do not use the counter.
 - The write path (`SaveAsync`, Phase 3) takes the number in one UPDATE with a row lock and
-  resets it to 1 when the year changes. The generator assigns its own numbers and then sets
-  `NextNumber` past the highest one used.
+  resets it to 1 when the year changes. The generator inserts temporary codes, renumbers them in
+  date order after the load, and sets `NextNumber` past the highest **random** number of the as-of
+  year (planted test codes 900001+ are ignored; at most 900,000 random documents per type per year).
 
 ### Common tables (all document types)
 
@@ -226,6 +231,11 @@ ContractLine --> PurchaseOrderLine <-- RequisitionLine (source)
   level so the triggers fire); the SQL check scripts are run afterwards, and Elasticsearch is
   then built from SQL by the bulk loader. Run only with CDC disabled. The application and the
   UI always use `SaveAsync`.
+  Batches of whole chains are committed one transaction at a time. After the last batch the
+  generator runs a few set-based **post-load UPDATEs** (still part of the first load, before
+  anything is indexed): temporary codes -> real codes in date order, `DocumentNumbering` moved
+  forward, `Contract.SpendToDate` = sum of linked POs. They deliberately do **not** set `ModifiedOn`
+  (it would overwrite the generated dates), the one exception to "every UPDATE sets ModifiedOn".
 - **Deletes:** when `IsDeleted = 1`, the indexer deletes the document from ES (versioned
   with `RowVersion`). Search never shows deleted documents, so there is no `isDeleted`
   filter to forget. The indexer always re-reads current state from SQL, so a late old

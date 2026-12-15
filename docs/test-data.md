@@ -2,7 +2,8 @@
 
 - **Status:** Draft for review (2026-12-11; review fixes: sequence, tree mappings, helper users, status name, admin counts;
   2026-12-12: rules per document type, full token names, missing-mapping tests moved to Organisation;
-  2026-12-14: generator part 1 built: tree shape, `tenants.json`, `--reset`, reserved UserIds, user activities and grants)
+  2026-12-14: generator part 1 built: tree shape, `tenants.json`, `--reset`, reserved UserIds, user activities and grants;
+  2026-12-15: generator part 2 designed and built: chains, contracts, dates, statuses, mappings, batching, codes)
 - **Owner:** Manas Khande
 - **Related:** ADR-002 (data generator exception), ADR-003 (access rules, leak tests)
 
@@ -36,14 +37,35 @@ The data generator builds two things in one run:
 - **Reserved test UserIds:** the first numbers of the range belong to the planted test users
   (Acme 1-15, Globex 1-3, `reservedTestUsers` in `tenants.json`); random users start after them
   (Acme: 16). One `sp_sequence_get_range` call reserves both.
-- **Post-load checks** (PASS/FAIL, added to the SQL check script):
-  - next value of `UserIdSeq` > `MAX(UserId)`
-  - each IDENTITY column (`DocumentId`, `LineId`, tree IDs, ...) is ahead of its highest value
-    (`DBCC CHECKIDENT ... NORESEED`)
+- **As-of date** (`asOfDate` in `tenants.json`, 2026-12-15): nothing is dated after it. Fixed in the
+  file, never "today", so the same seed always gives the same data. Fresher data later comes from
+  an activity simulator through `SaveAsync` (Phase 2/3), not from a generator top-up mode.
+- **Batching** (`--batch-docs`, default 25,000): whole chains only, one transaction per batch (all
+  tables commit together), no resume (a crash = `--reset` and rerun). Batch size never changes
+  WHAT is generated (one seeded random sequence). `SqlBulkCopy.BatchSize` = 10,000 rows.
+- **Post-load steps** (generator, first-load exception, no `ModifiedOn` change):
+  1. guard: at most 900,000 random documents per type per year (planted codes start at 900001)
+  2. documents are inserted with temporary codes `TMP-{DocumentId}`, then renumbered in one
+     set-based UPDATE per type: `ROW_NUMBER()` by creation year, ordered by `CreatedOn, DocumentId`
+     (codes always follow dates, whatever the batching)
+  3. `DocumentNumbering`: `CounterYear` = as-of year, `NextNumber` = highest **random** number + 1
+     (the planted range 900001+ is ignored)
+  4. `Contract.SpendToDate` = sum of its linked POs (cancelled POs excluded)
+- **Post-load checks** (PASS/FAIL, printed by the generator):
+  - no `TMP-` codes left
+  - `DocumentNumbering`: `CounterYear` = as-of year, `NextNumber` > the highest random number of that year
+  - current value of `UserIdSeq` >= `MAX(UserId)`
+  - each IDENTITY column (`DocumentId`, `LineId`s, `ClauseId`, tree IDs, supplier, item) is ahead of
+    its highest value
   - every random document has at least one mapping in each of the three trees
-  - no random document is mapped to the technical root or a `ZZ-Test` node
-  - `DocumentNumbering.NextNumber` (current year) > the highest number used in that year's codes
-- **Sizes:** `--docs` setting. Dev default: Acme 100k. Showcase: Acme 1M. Globex: 10k.
+  - no random document is mapped to the technical root, the business root or a `ZZ-Test` node
+  - PO line `ReceivedQuantity` = sum of its posted receipt lines; `InvoicedQuantity` = sum of its
+    invoice lines
+- **Demo personas**: the run ends with documents per type and the busiest users (star buyer,
+  busiest buyer / AP clerk / receiver, top requester, top supplier) with their emails.
+- **Sizes:** `--docs` setting (counts Document rows of all types, contracts included). Dev default:
+  Acme 100k. Showcase: Acme 1M. Globex: 10k. Later (session 9): named size profiles in
+  `tenants.json` (e.g. `xl` = 100k categories / 10k orgs / 5M documents) with the same ratios.
 - The 1M dataset is generated once and kept (backup with a SQL `.bak` after generating).
   Mapping changes are tried on Globex first, then Acme is reindexed.
 
@@ -74,36 +96,98 @@ The data generator builds two things in one run:
   | Approver / admin | Full on all 5 types | category L1, org L1, region L1 |
 
   If a tenant's tree is shallower (Globex org has 2 levels), the deepest existing level is used.
+  Every user has a **home org** (a leaf) and a **home city**, kept in memory only (no table).
+  Org and region grants are the home's ancestor at the role's level, so a user's own documents fall
+  inside their grants. The category grant (buyers L2, approvers L1) is the user's specialism.
+  **Star buyer:** the first random buyer is named **Manas Khande** (fixed demo persona) and creates
+  ~5% of POs on top of the normal pool (100k run: 6.0%). Users have a mild "busyness" skew.
   Names: ~60% Indian, ~40% global. Emails: `first.last.{UserId}@{tenant}.example` (reserved
   domain; the UserId keeps them unique across tenants).
-- **Suppliers:** ~20% of suppliers get ~80% of documents.
-- **Items** point to leaf categories only.
+- **Suppliers:** ~20% of suppliers get ~80% of documents. A chain keeps one supplier (PO, GRs,
+  invoices; REQ lines suggest it ~60% of the time). Every 10th supplier is a services / utilities
+  supplier, used by non-PO invoices.
+- **Items** point to leaf categories only. Buyers buy ~80% inside their category branch.
 
 **Document chains (share of chains)**
 
 | Chain | Share |
 |---|---|
-| REQ -> PO -> GR -> INV (full) | ~50% |
-| Stopped partway (REQ only, REQ -> PO, REQ -> PO -> GR) | ~30% |
-| PO -> GR -> INV (no requisition) | ~15% |
-| INV without PO (services, utilities) | ~5% |
+| REQ -> PO -> GR -> INV (full) | 50% |
+| REQ only (never became a PO: rejected, cancelled, in progress) | 15% |
+| REQ -> PO | 10% |
+| REQ -> PO -> GR | 5% |
+| PO -> GR -> INV (no requisition) | 15% |
+| INV without PO (Non-PO sub-type: services, utilities) | 5% |
 
-- ~20% of POs have several GRs / invoices (partial deliveries); ~40% of POs link to a contract.
-- At 1M: roughly REQ 300k, PO 250k, GR 200k, INV 220k, Contract 30k.
+- The chain mix is the design; per-type totals are its result (Dec 15 decision).
+- ~20% of POs have 2-3 GRs (partial deliveries), one invoice per posted GR; ~40% of PO chains
+  look for a contract (same supplier, valid on the date; some find none).
+- A chain stops at the last step dated on or before the as-of date, so recent chains are unfinished.
+- Contracts: ~3% of documents, generated first (POs point to them), start from Jan 2023, 1-3 years,
+  ~30% AutoRenew, 1-10 lines (80% item, 20% category-only), 3-8 clauses from templates.
+  PO lines linked to a contract line use its `AgreedUnitPrice`. Draft contracts are never linked.
+- **Measured (Acme 100k, seed 42):** REQ 23,808 · PO 23,458 · GR 25,293 · INV 24,448 ·
+  Contract 3,000 · total 100,007 (the run stops at the chain that reaches `--docs`). 50 s end to end.
 
 **Values**
-- **Dates:** Jan 2024 to Dec 2026, volume growing over time, quarter-end spikes (largest in
-  March). Dates follow the chain (PO a few days after REQ, GR 1-4 weeks after PO, INV after GR).
-- **Amounts:** all **USD** (multi-currency is future work). Mostly small with a long tail.
-  Lines per document: mostly 1-3, up to 20.
-- **Statuses** always match the chain stage (e.g. a REQ with a PO is Approved or Closed).
+- **Dates:** Jan 2024 to the as-of date; chains per year 22% / 33% / 45%; quarter-end months x1.3,
+  March x1.6. REQ -> PO 1-7 days, PO -> first GR 7-28 days (next GRs +7-21), GR -> INV 0-30 days.
+  `CreatedOn` = business date + a time between 03:00 and 15:00 UTC.
+- **Amounts:** all **USD** (multi-currency is future work). Unit prices long tail (most $5-$500,
+  rare up to $50k); one tax rate per document (0 / 5 / 8 / 10%). Lines: 1 (45%), 2-3 (35%),
+  4-10 (17%), 11-20 (3%); 85% item lines, 15% free-text service lines (HR / MON, L3 category).
+  PO price within 5% of the REQ estimate (contract price exactly); GR / INV quantities and prices
+  copied from the PO.
+- **Statuses are derived from the facts, never random on their own** (all within the 31 allowed pairs):
+
+  | Document | Facts | Status |
+  |---|---|---|
+  | REQ | has a PO | Closed |
+  | REQ | no PO, last 30 days | Draft / Submitted / Approved |
+  | REQ | no PO, older | Rejected / Cancelled / Approved |
+  | PO | no posted GR, last 30 days | Draft / Submitted / Approved / Sent to Supplier |
+  | PO | no posted GR, older | Sent to Supplier (90%) / Cancelled |
+  | PO | received < ordered | Partially Received |
+  | PO | fully received, not fully invoiced / fully invoiced | Received / Closed |
+  | GR | normal / dated in the last 7 days (30%, chain stops there) | Received / Draft |
+  | INV | disputed (~5%) | Submitted, MatchStatus Disputed, Unpaid |
+  | INV | age <= 3 / <= 10 / older days | Received / Submitted / Approved (Paid if older than 45 days) |
+  | Contract | by dates vs as-of (a few recent Draft) | Active / Expired |
+
+- **Workflow codes** (no master table by design; `WorkflowCodes.cs` in the generator, moves to
+  `/Core` with the API):
+
+  | Field | Values |
+  |---|---|
+  | `MatchStatus` (invoice header + lines) | 1 Matched, 2 Disputed (NULL on non-PO invoices) |
+  | `PaymentStatus` | 1 Unpaid, 2 Paid |
+  | PO `LineStatus` | 1 Open, 2 Partially Received, 3 Received, 4 Closed |
+  | REQ line `ConversionStatus` | 1 Not Converted, 2 Partially Converted, 3 Converted |
+  | `BudgetCheckStatus` | 1 Passed, 2 Failed (NULL on drafts) |
+
+- **Sub-types** (`DocumentSubType`, seeded by `007`): REQ Goods / Services (all lines service),
+  PO Standard / Blanket (half of contract-linked POs), GR Standard, INV PO-based / Non-PO,
+  CON Supply / Service Agreement.
+- **People per document:** REQ by the requester (10% by a buyer "on behalf of"), 1-2 approvers,
+  occasional observer; PO by the buyer, with the requester and 1-2 approvers; GR by a receiver near
+  the org, with the buyer; INV by an AP clerk near the org, with the buyer and an approver;
+  contract by its owner (a buyer), with an approver. No approvers on drafts.
 - **Codes:** `REQ-2026-000123` (prefix from `DocumentNumbering`, **creation** year, 6-digit number per
-  type per year).
+  type per year, in date order: see the post-load steps).
 - **Supplier invoice numbers** in mixed formats per supplier (`INV/24-25/0012`, `2026-AB-77`,
   `DL778213`).
 - **Search text:** justifications and line descriptions from templates
   ("Replacement laptops for new joiners, Pune office"); ~2% contain typos ("labtop").
 - **Invoices:** ~5% have `MatchStatus = Disputed` (quantity or price differs from PO / GR).
+
+**Tree mappings (random data)** follow the people and the lines; one mapping set per chain:
+- **Category** = the lines' categories, or their ancestor at one level chosen per document.
+- **Organisation** = the requester's home org (or an ancestor). **Region** = the home city / country /
+  continent (85 / 12 / 3%; contracts 30 / 55 / 15%, because Contract is Both).
+- Category and org level mix: **L1 5% / L2 12% / L3 18% / leaf 65%** (L1 = first level under the
+  business root; the business root itself is never used). Measured per document on 100k: close to target.
+- A requester comes from the buyer's org area (90%); receivers / AP clerks / approvers are picked
+  near the document's org.
 
 **Always in random data:** every document is mapped to at least one category, one organisation
 and one region node. (A generator rule only; the application does not validate this. Whether a
