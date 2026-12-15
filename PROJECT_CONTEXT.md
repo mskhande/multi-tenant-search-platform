@@ -11,8 +11,8 @@
 **Goal:** Open-source portfolio project showing Principal-level design of multi-tenant search,
 data sync and data access control in a SaaS setting.
 **Domain:** Procure-to-Pay (P2P): Requisition, Purchase Order, Goods Receipt, Invoice, Contract.
-**Timeline:** ~3 hours/day, 4 days/week (weekend course from ~Dec 19). Phase 1: ~10–12 sessions
-left (Dec 11), target **~Dec 28**. Phase 2 core: ~15–18 sessions, target **Jan 31, 2027** (course in
+**Timeline:** ~3 hours/day, 4 days/week (weekend course from ~Dec 19). Phase 1: 7 sessions
+left (9–15, as of Dec 15), target **~Dec 28**. Phase 2 core: ~15–18 sessions, target **Jan 31, 2027** (course in
 full swing from Feb). February onwards: Phase 2 leftovers between course homework + Phase 3
 (UI ~1 week, agent ~1–2 weeks).
 
