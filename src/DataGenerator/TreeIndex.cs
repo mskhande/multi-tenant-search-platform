@@ -17,6 +17,7 @@ public sealed class TreeIndex
     private readonly Dictionary<int, bool> _inBusiness = new();     // under the business root?
     private readonly HashSet<int> _hasChildren = new();
     private readonly Dictionary<int, List<int>> _businessByLevel = new();
+    private readonly Dictionary<int, string> _name = new();
 
     public string Name { get; }
     public int NodeCount => _level.Count;
@@ -28,28 +29,31 @@ public sealed class TreeIndex
     public static async Task<TreeIndex> LoadAsync(string connectionString, string table, string idColumn, string name)
     {
         var index = new TreeIndex(name);
-        var rows = new List<(int Id, int? ParentId)>();
+        var rows = new List<(int Id, int? ParentId, string Name)>();
 
         await using (var conn = new SqlConnection(connectionString))
         {
             await conn.OpenAsync();
-            await using var cmd = new SqlCommand($"SELECT {idColumn}, ParentId FROM {table};", conn);
+            await using var cmd = new SqlCommand($"SELECT {idColumn}, ParentId, Name FROM {table};", conn);
             await using var reader = await cmd.ExecuteReaderAsync();
             while (await reader.ReadAsync())
-                rows.Add((reader.GetInt32(0), reader.IsDBNull(1) ? null : reader.GetInt32(1)));
+                rows.Add((reader.GetInt32(0), reader.IsDBNull(1) ? null : reader.GetInt32(1), reader.GetString(2)));
         }
 
-        foreach (var (id, parentId) in rows)
+        foreach (var (id, parentId, nodeName) in rows)
+        {
+            index._name[id] = nodeName;
             if (parentId is int p)
             {
                 index._parent[id] = p;
                 index._hasChildren.Add(p);
             }
+        }
 
-        foreach (var (id, _) in rows)
+        foreach (var (id, _, _) in rows)
             index.Resolve(id);
 
-        foreach (var (id, _) in rows)
+        foreach (var (id, _, _) in rows)
             if (index._inBusiness[id] && index._level[id] >= 1)
             {
                 int level = index._level[id];
@@ -80,6 +84,7 @@ public sealed class TreeIndex
     }
 
     public int Level(int id) => _level[id];
+    public string NodeName(int id) => _name[id];
     public bool IsLeaf(int id) => !_hasChildren.Contains(id);
 
     /// <summary>Business nodes at a level (1 = L1). A level deeper than the tree gives the deepest level.</summary>

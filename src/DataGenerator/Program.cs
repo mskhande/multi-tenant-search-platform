@@ -1,5 +1,6 @@
 ﻿using System.Diagnostics;
 using DataGenerator;
+using DataGenerator.Documents;
 using DataGenerator.Generators;
 
 try
@@ -15,7 +16,7 @@ try
     var s = options.Settings;
     Console.WriteLine();
     Console.WriteLine($"Tenant : {tenant.DatabaseName} (TenantId {tenant.TenantId})");
-    Console.WriteLine($"Seed   : {options.Seed}    Docs: {options.Docs:N0}");
+    Console.WriteLine($"Seed   : {options.Seed}    Docs: {options.Docs:N0}    Batch: {options.BatchDocs:N0} docs    As of: {s.AsOfDate:yyyy-MM-dd}");
     Console.WriteLine($"Trees  : category {string.Join(" / ", s.CategoryLevels)} | org {string.Join(" / ", s.OrgLevels)} | region {string.Join(" / ", s.RegionLevels)}");
     Console.WriteLine($"Users  : {s.Users:N0} (+{s.ReservedTestUsers} reserved test IDs)   Suppliers: {s.Suppliers:N0}   Items: {s.Items:N0}");
     if (options.Reset)
@@ -57,8 +58,28 @@ try
     await ItemGenerator.RunAsync(options, tenant, data);
     Console.WriteLine("Users:");
     await UserGenerator.RunAsync(options, tenant, data);
+    Console.WriteLine($"Masters done ({timer.Elapsed.TotalSeconds:N1} s)");
+
+    var docs = new DocContext(options, tenant, data);
+    Console.WriteLine($"Contracts ({docs.ContractCount:N0}):");
+    await ContractGenerator.RunAsync(docs);
+    Console.WriteLine("Chains:");
+    await ChainGenerator.RunAsync(docs);
+    Console.WriteLine($"Documents done: {docs.DocsGenerated:N0} ({timer.Elapsed.TotalSeconds:N1} s)");
+
+    Console.WriteLine("Post-load steps:");
+    int failedChecks = await PostLoad.RunAsync(tenant, options);
+    await Personas.PrintAsync(tenant, data);
+
     Console.WriteLine($"Total time: {timer.Elapsed.TotalSeconds:N1} s");
-    Console.WriteLine("Done: trees, suppliers, items, users.");
+    if (failedChecks > 0)
+    {
+        Console.ForegroundColor = ConsoleColor.Red;
+        Console.Error.WriteLine($"STOPPED: {failedChecks} post-load check(s) failed (data is loaded; see FAIL lines above).");
+        Console.ResetColor();
+        return 1;
+    }
+    Console.WriteLine("Done: trees, suppliers, items, users, contracts, chains, post-load checks.");
     return 0;
 }
 catch (Exception ex)
