@@ -370,18 +370,40 @@ consistency checker, MongoDB audit log.
 - [ ] MongoDB audit log (Feb)
 - [ ] k6 load tests: p95 latency, throughput (1M docs, with access filters)
 
-### Phase 3 — UI & Polish (February onwards)
-- [ ] Blazor + MudBlazor: "log in as" switcher, document list, filters with counts
-- [ ] Demo data-creation UI: user picks type, name, category / org / region (tree pickers start
-      at the business root; ZZ-Test and the technical root never shown); rest auto-filled; saves
-      through `SaveAsync` (create → visible in search in ~1 s, only for the right users)
-- [ ] Chatbot: Python agent + LLM; calls the .NET API with the **user's own token** (never a
-      shared service token); structured JSON search requests; API validates (allow-listed
-      fields / operators, names → IDs) and adds DAC; no ES access; per-user memory.
-      Fallback if short on time: a simple text → filters parser with the same JSON format
+### Phase 3 — Prove the security (February onwards)
+**Status: PROPOSED (Dec 15). Final decisions after Phase 2** (depends on Redis invalidation, the
+activity simulator and the time the course leaves in February). Idea: Phase 3 shows the security,
+not just a UI and a chatbot.
+
+**Must do (proposed)**
+- [ ] **Side-by-side screen** (Blazor + MudBlazor, one good screen): two "log in as" pickers, one
+      shared search box, two result lists with filter counts. Same search, different results and
+      counts per user (e.g. branch buyer 55 POs vs mixed-level buyer 68)
+- [ ] **Demo control panel** (instead of a full creation form): short curated dropdowns (~8–10 real
+      business nodes per tree, matched to the demo personas' grants, e.g. Asia > India > Mumbai /
+      Delhi; ZZ-Test and the technical root never shown). Create a document (rest auto-filled) or
+      **change a document's mapping** and watch it move between the two panels in ~1 s. Goes through
+      `SaveAsync` (touch rule) → CDC → reindex, so it also proves Phase 2
+- [ ] **"Try to break it" agent**: Python agent + LLM calls the .NET API with the **user's own token**
+      (never a shared service token); structured JSON search requests; API validates (allow-listed
+      fields / operators, names → IDs) and adds DAC; no ES access. Fallback if short on time: a
+      simple text → filters parser with the same JSON format
+- [ ] **Attack suite** for the agent: direct attacks ("ignore your rules…"), malicious instructions
+      planted in document text, session attacks; every returned ID and count checked against the
+      planted expected results (`docs/test-data.md`). Publish a result (e.g. "0 leaks in N attacks")
+      only once measured
 - [ ] README with architecture diagram + measured results (+ sync design evolution: polling →
       direct indexing → CDC)
-- [ ] Final resume bullets
+- [ ] Final resume bullets (agent line only once the attack suite backs it up: "access control holds
+      even when the LLM is manipulated, verified by an automated attack suite")
+
+**Stretch (proposed)**
+- [ ] "Why can I see this?" panel: named parts of the access filter (ES `_name` / matched queries),
+      same compiler; "why can't I see this?" is admin-only (it would reveal hidden documents)
+- [ ] Live grant change from the control panel (needs Phase 2 Redis invalidation)
+
+**Deferred / replaced (proposed):** per-user chat memory (a cross-user leak risk until designed
+carefully); dashboards; full creation form with tree browsing (replaced by the control panel).
 
 ### Future Work (not planned now)
 Line splits; attachments as child documents; custom attributes (nested key-value
