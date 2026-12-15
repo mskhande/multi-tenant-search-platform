@@ -1,4 +1,3 @@
-sql
 /* =====================================================================
    TenantConfig - 003_dev_tenants.sql   (DEV ONLY)
    Registers the local SQL server, ES cluster and the two dev tenants.

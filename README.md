@@ -4,7 +4,7 @@
 
 Search for business documents across many client companies (tenants), where every result, count and "can I open this?" check is filtered by who the user is and what they may see. The domain is procure-to-pay (P2P): requisitions, purchase orders, goods receipts, invoices and contracts.
 
-**In one line:** SQL Server per tenant → Elasticsearch index per tenant, with RBAC + ABAC access rules compiled into Elasticsearch filters and proven by leak tests with exact expected counts.
+**In one line:** SQL Server per tenant → Elasticsearch index per tenant, with RBAC + ABAC access rules designed to be compiled into Elasticsearch filters and proven by leak tests with exact expected counts.
 
 ![Target architecture](docs/architecture.png)
 
@@ -85,7 +85,7 @@ Requirements: Docker Desktop, .NET 10 SDK, and a SQL client (VS Code with the "S
 1. Copy `.env.example` to `.env` and set your own local password.
 2. Start the containers: `docker compose up -d`
 3. Connect to `localhost,1433` and run, in order:
-   - `sql/tenantconfig/` scripts (001–003), then `sql/tenantconfig/tests/`
+   - `sql/tenantconfig/` scripts (000–003; 000 creates the database), then `sql/tenantconfig/tests/`
    - `sql/tenants/acme/000_create_database.sql`
    - In `Tenant_Acme`: `sql/tenant-template/001` to `007`, then the scripts in `sql/tenant-template/tests/`
    - Every check script prints PASS or FAIL per check and a summary.
