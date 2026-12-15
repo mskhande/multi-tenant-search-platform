@@ -2,7 +2,7 @@
    explore_generated_data.sql   (dev helper, read-only)
    Eyeball the data the generator created. Run in Tenant_Acme.
    Each numbered block runs on its own: select the whole block,
-   then Ctrl+Shift+E. (Blocks 2 and 12 must be selected completely.)
+   then Ctrl+Shift+E. (Blocks 2, 11 and 12 must be selected completely.)
    ===================================================================== */
 
 /* ---- 1. Documents per type and status ----------------------------- */
@@ -126,20 +126,34 @@ WHERE il.MatchStatus = 2
 ORDER BY d.DocumentId;
 
 
-/* ---- 11. Tree mapping levels (target: leaf 65 / L3 18 / L2 12 / L1 5) */
+/* ---- 11. Tree mapping levels PER DOCUMENT (target: L1 5 / L2 12 / L3 18 / leaf 65) */
+-- Category: one level per document = the deepest of its mapped categories.
+-- (Small known drift: non-PO invoices map at L2, and an all-service-lines document
+--  picked "leaf" shows as L3, because service lines are L3 by design.)
 WITH lv AS (SELECT CategoryId, 0 AS Lvl FROM dbo.Category WHERE CategoryId = 2
             UNION ALL
-            SELECT c.CategoryId, lv.Lvl + 1 FROM dbo.Category c JOIN lv ON c.ParentId = lv.CategoryId)
-SELECT lv.Lvl AS CategoryLevel, COUNT(*) AS Mappings,
-       CAST(100.0 * COUNT(*) / SUM(COUNT(*)) OVER () AS DECIMAL(5, 1)) AS Pct
-FROM dbo.Document_Category dc JOIN lv ON lv.CategoryId = dc.CategoryId
+            SELECT c.CategoryId, lv.Lvl + 1 FROM dbo.Category c JOIN lv ON c.ParentId = lv.CategoryId),
+     perDoc AS (SELECT dc.DocumentId, MAX(lv.Lvl) AS Lvl
+                FROM dbo.Document_Category dc JOIN lv ON lv.CategoryId = dc.CategoryId
+                GROUP BY dc.DocumentId)
+SELECT 'Category' AS Tree, Lvl AS MappedLevel, COUNT(*) AS Docs,
+       CAST(100.0 * COUNT(*) / SUM(COUNT(*)) OVER () AS DECIMAL(5, 1)) AS PctOfDocs
+FROM perDoc
+GROUP BY Lvl ORDER BY Lvl;
+
+-- Organisation: exactly one mapping per document, so this is a direct per-document count.
+WITH lv AS (SELECT OrgId, 0 AS Lvl FROM dbo.Organisation WHERE OrgId = 2
+            UNION ALL
+            SELECT o.OrgId, lv.Lvl + 1 FROM dbo.Organisation o JOIN lv ON o.ParentId = lv.OrgId)
+SELECT 'Organisation' AS Tree, lv.Lvl AS MappedLevel, COUNT(*) AS Docs,
+       CAST(100.0 * COUNT(*) / SUM(COUNT(*)) OVER () AS DECIMAL(5, 1)) AS PctOfDocs
+FROM dbo.Document_Organisation x JOIN lv ON lv.OrgId = x.OrgId
 GROUP BY lv.Lvl ORDER BY lv.Lvl;
--- (free-text service lines are L3 by design, so L3 comes out a bit above 18%)
 
 
 /* ---- 12. Preview of the session-10 claim: ancestors vs descendants  */
-/*      IDs a document would carry: our pathIds (node + ancestors) vs  */
-/*      the rejected design (descendants). Category tree only.         */
+/*      IDs a document carries: our pathIds (nodes + ancestors, no    */
+/*      duplicates) vs the rejected design (all descendants).         */
 IF OBJECT_ID('tempdb..#closure') IS NOT NULL DROP TABLE #closure;
 WITH closure AS (SELECT CategoryId AS NodeId, CategoryId AS AncestorId, ParentId FROM dbo.Category
                  UNION ALL
@@ -147,16 +161,24 @@ WITH closure AS (SELECT CategoryId AS NodeId, CategoryId AS AncestorId, ParentId
                  FROM closure cl JOIN dbo.Category c ON c.CategoryId = cl.ParentId)
 SELECT NodeId, AncestorId INTO #closure FROM closure OPTION (MAXRECURSION 10);
 
-WITH pathLen AS (SELECT NodeId, COUNT(*) AS Ids FROM #closure GROUP BY NodeId),
-     descLen AS (SELECT AncestorId AS NodeId, COUNT(*) - 1 AS Ids FROM #closure GROUP BY AncestorId),
-     perDoc  AS (SELECT dc.DocumentId, SUM(p.Ids) AS AncestorIds, SUM(ds.Ids) AS DescendantIds
+CREATE CLUSTERED INDEX IX_closure_Node ON #closure (NodeId);   -- speeds up the per-document join
+
+WITH descLen AS (SELECT AncestorId AS NodeId, COUNT(*) - 1 AS Ids FROM #closure GROUP BY AncestorId),
+     -- ours = what pathIds really stores: mapped nodes + all ancestors, each ID once (DISTINCT)
+     ours    AS (SELECT dc.DocumentId, COUNT(DISTINCT cl.AncestorId) AS Ids
                  FROM dbo.Document_Category dc
-                 JOIN pathLen p  ON p.NodeId  = dc.CategoryId
+                 JOIN #closure cl ON cl.NodeId = dc.CategoryId
+                 GROUP BY dc.DocumentId),
+     -- rejected design: every descendant of every mapped node
+     descs   AS (SELECT dc.DocumentId, SUM(ds.Ids) AS Ids
+                 FROM dbo.Document_Category dc
                  JOIN descLen ds ON ds.NodeId = dc.CategoryId
                  GROUP BY dc.DocumentId)
-SELECT CAST(AVG(1.0 * AncestorIds)   AS DECIMAL(10, 1)) AS AvgIdsPerDoc_Ours,
-       CAST(AVG(1.0 * DescendantIds) AS DECIMAL(10, 1)) AS AvgIdsPerDoc_Descendants,
-       SUM(CAST(AncestorIds AS BIGINT))   AS TotalIds_Ours,
-       SUM(CAST(DescendantIds AS BIGINT)) AS TotalIds_Descendants
-FROM perDoc;
--- (ours counts shared ancestors once per mapped node: a small over-count, fine for a preview)
+SELECT CAST(AVG(1.0 * o.Ids) AS DECIMAL(10, 1))                       AS AvgIdsPerDoc_Ours,
+       CAST(AVG(1.0 * d.Ids) AS DECIMAL(10, 1))                       AS AvgIdsPerDoc_Descendants,
+       SUM(CAST(o.Ids AS BIGINT))                                     AS TotalIds_Ours,
+       SUM(CAST(d.Ids AS BIGINT))                                     AS TotalIds_Descendants,
+       CAST(1.0 * SUM(CAST(d.Ids AS BIGINT)) / SUM(CAST(o.Ids AS BIGINT)) AS DECIMAL(10, 1)) AS TimesBigger
+FROM ours o
+JOIN descs d ON d.DocumentId = o.DocumentId;
+-- pathIds include the technical root and business root, as in ADR-004. Category tree only.
