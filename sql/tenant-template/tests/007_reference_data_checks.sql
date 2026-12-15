@@ -162,6 +162,23 @@ WHERE FieldKey IN (N'document.documentCode', N'document.documentName', N'invoice
 IF @N = 13 PRINT 'PASS  SearchFieldBoost: 13 default fields';
 ELSE BEGIN PRINT 'FAIL  SearchFieldBoost: expected 13, found ' + CAST(@N AS VARCHAR(10)); SET @Failures += 1; END
 
+/* ---- CHECK 18: 9 sub-type defaults (REQ 2, PO 2, GR 1, INV 2, CON 2) */
+SELECT @N = COUNT(*) FROM dbo.DocumentSubType WHERE DocTypeId BETWEEN 1 AND 5 AND SubTypeId BETWEEN 1 AND 2;
+IF @N = 9
+   AND (SELECT COUNT(*) FROM dbo.DocumentSubType WHERE DocTypeId = 3 AND SubTypeId BETWEEN 1 AND 2) = 1
+    PRINT 'PASS  DocumentSubType: 9 defaults (REQ 2, PO 2, GR 1, INV 2, CON 2)';
+ELSE BEGIN PRINT 'FAIL  DocumentSubType: expected 9, found ' + CAST(@N AS VARCHAR(10)) + ' (or wrong split)'; SET @Failures += 1; END
+
+/* ---- CHECK 19: sub-types the generator relies on ------------------ */
+IF NOT EXISTS (SELECT 1 FROM dbo.DocumentType t
+               WHERE t.DocTypeId BETWEEN 1 AND 5
+                 AND NOT EXISTS (SELECT 1 FROM dbo.DocumentSubType s
+                                 WHERE s.DocTypeId = t.DocTypeId AND s.SubTypeId = 1))
+   AND EXISTS (SELECT 1 FROM dbo.DocumentSubType WHERE DocTypeId = 4 AND SubTypeId = 2 AND Name = N'Non-PO')
+   AND EXISTS (SELECT 1 FROM dbo.DocumentSubType WHERE DocTypeId = 2 AND SubTypeId = 2 AND Name = N'Blanket')
+    PRINT 'PASS  Every type has sub-type 1; Invoice 2 = Non-PO, PO 2 = Blanket';
+ELSE BEGIN PRINT 'FAIL  Sub-types the generator needs are missing'; SET @Failures += 1; END
+
 PRINT '-------------------------------------';
 IF @Failures = 0
     PRINT 'ALL CHECKS PASSED';

@@ -9,14 +9,14 @@
      Activity, RuleAttribute (built-ins)
    - Seeded defaults (every tenant starts with these, may change its own
      copy later): UoM, tree roots, DocumentTypeSetting, AccessRule +
-     conditions, DocumentNumbering, SearchFieldBoost
+     conditions, DocumentNumbering, SearchFieldBoost, DocumentSubType
 
    Safe to re-run: every insert is "insert if missing". Existing rows are
    NEVER updated, so a tenant's own changes are kept.
    All inserts run in one transaction: all or nothing.
 
    ID ranges reserved for the template (tenant-added rows use higher IDs):
-     UoMId 1-100, RuleAttributeId 1-100.
+     UoMId 1-100, RuleAttributeId 1-100, SubTypeId 1-100 (per type).
    Fixed IDs: ActivityId = DocTypeId x 1000 + level (1 Full, 2 Semi,
    3 Admin, 4 Restricted); tree roots: 1 = technical root, 2 = business
    root. AccessRule, SearchFieldBoost: plain IDENTITY.
@@ -219,6 +219,23 @@ FROM (VALUES (N'document.documentCode',            50),
              (N'document.modifiedByName',          10),
              (N'allText',                           1)) v (FieldKey, Boost)
 WHERE NOT EXISTS (SELECT 1 FROM dbo.SearchFieldBoost b WHERE b.FieldKey = v.FieldKey);
+
+/* ---- 14. DocumentSubType (9 defaults, SubTypeId 1-100 reserved) -- */
+/*  Header "types" per document type. Invoice Non-PO = invoices with   */
+/*  no order (lines have no OrderLineId).                              */
+INSERT INTO dbo.DocumentSubType (DocTypeId, SubTypeId, Name)
+SELECT v.DocTypeId, v.SubTypeId, v.Name
+FROM (VALUES (1, 1, N'Goods'),
+             (1, 2, N'Services'),
+             (2, 1, N'Standard'),
+             (2, 2, N'Blanket'),
+             (3, 1, N'Standard'),
+             (4, 1, N'PO-based'),
+             (4, 2, N'Non-PO'),
+             (5, 1, N'Supply Agreement'),
+             (5, 2, N'Service Agreement')) v (DocTypeId, SubTypeId, Name)
+WHERE NOT EXISTS (SELECT 1 FROM dbo.DocumentSubType s
+                  WHERE s.DocTypeId = v.DocTypeId AND s.SubTypeId = v.SubTypeId);
 
 COMMIT;
 
