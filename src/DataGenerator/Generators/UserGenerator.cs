@@ -11,11 +11,15 @@ namespace DataGenerator.Generators;
 /// reserved for the planted test users (session 9), random users start after them.
 /// Role mix ~70/10/10/5/5 (test-data.md); activities and tree grants by role (Dec 14 decision).
 /// Writes User + activities + grants (tenant DB) and UserLogin (TenantConfig), all active.
+/// Session 8: every user gets a home org (leaf) and home city (kept in memory); org and region
+/// grants are the home's ancestor at the role's level, so a user's own documents fall inside
+/// their grants. The first random buyer is the star buyer (fixed demo name, ~5% of POs).
 /// </summary>
 public static partial class UserGenerator
 {
     private const int SeedOffset = 5;           // trees +1/+2, suppliers +3, items +4
     private const float IndianShare = 0.6f;
+    private const string StarFirstName = "Manas", StarLastName = "Khande";   // demo persona (session 8)
 
     // ActivityId = DocTypeId x 1000 + level (1 Full, 2 Semi), from 007_reference_data
     private const int ReqFull = 1001, ReqSemi = 1002, PoFull = 2001, GrFull = 3001, InvFull = 4001, ConFull = 5001;
@@ -45,6 +49,9 @@ public static partial class UserGenerator
         var domain = tenant.DatabaseName["Tenant_".Length..].ToLowerInvariant() + ".example";   // acme.example
 
         var roles = BuildRoles(s.Users, r);
+        var orgLeaves = data.OrgTree.BusinessNodesAt(data.OrgTree.MaxLevel);
+        var cities = data.RegionTree.BusinessNodesAt(data.RegionTree.MaxLevel);
+        bool starAssigned = false;
 
         var users = new List<UserRow>(s.Users);
         var logins = new List<UserLoginRow>(s.Users);
@@ -62,6 +69,12 @@ public static partial class UserGenerator
             var faker = r.Bool(IndianShare) ? indian : global;
             var firstName = faker.Name.FirstName();
             var lastName = faker.Name.LastName();
+            bool isStar = role == UserRole.Buyer && !starAssigned;   // first random buyer = lowest buyer UserId
+            if (isStar)
+            {
+                (firstName, lastName) = (StarFirstName, StarLastName);   // random names above still drawn: others unchanged
+                starAssigned = true;
+            }
             var email = $"{Clean(firstName)}.{Clean(lastName)}.{userId}@{domain}";   // UserId keeps it unique
 
             users.Add(new UserRow(userId, gid, email, firstName, lastName, IsActive: true));
@@ -70,29 +83,39 @@ public static partial class UserGenerator
             foreach (var activityId in ActivitiesFor(role))
                 activities.Add(new UserActivityRow(gid, activityId));
 
+            // Home org (leaf) and home city: where this user's documents are mapped.
+            int homeOrg = orgLeaves[r.Number(0, orgLeaves.Count - 1)];
+            int homeCity = cities[r.Number(0, cities.Count - 1)];
+
             // Grants: one node per tree; the more senior the role, the higher up the tree.
+            // Org / region grants = the home's ancestor at that level (if the tree is shallower,
+            // AncestorAtLevel returns the home itself). Category grant = the buyer's specialism.
+            int? categoryGrant = null, orgGrant = null;
             switch (role)
             {
                 case UserRole.Buyer:
-                    categoryGrants.Add(new(gid, PickNode(data.CategoryLevels, 2, r)));
-                    orgGrants.Add(new(gid, PickNode(data.OrgLevels, 2, r)));
-                    regionGrants.Add(new(gid, PickNode(data.RegionLevels, 1, r)));
+                    categoryGrant = PickNode(data.CategoryLevels, 2, r);
+                    orgGrant = data.OrgTree.AncestorAtLevel(homeOrg, 2);
+                    regionGrants.Add(new(gid, data.RegionTree.AncestorAtLevel(homeCity, 1)));
                     break;
                 case UserRole.Receiver:
-                    orgGrants.Add(new(gid, PickNode(data.OrgLevels, 3, r)));
+                    orgGrant = data.OrgTree.AncestorAtLevel(homeOrg, 3);
                     break;
                 case UserRole.ApClerk:
-                    orgGrants.Add(new(gid, PickNode(data.OrgLevels, 2, r)));
+                    orgGrant = data.OrgTree.AncestorAtLevel(homeOrg, 2);
                     break;
                 case UserRole.Approver:
-                    categoryGrants.Add(new(gid, PickNode(data.CategoryLevels, 1, r)));
-                    orgGrants.Add(new(gid, PickNode(data.OrgLevels, 1, r)));
-                    regionGrants.Add(new(gid, PickNode(data.RegionLevels, 1, r)));
+                    categoryGrant = PickNode(data.CategoryLevels, 1, r);
+                    orgGrant = data.OrgTree.AncestorAtLevel(homeOrg, 1);
+                    regionGrants.Add(new(gid, data.RegionTree.AncestorAtLevel(homeCity, 1)));
                     break;
                     // Requester: no grants (sees own + stakeholder documents only)
             }
+            if (categoryGrant is int c) categoryGrants.Add(new(gid, c));
+            if (orgGrant is int o) orgGrants.Add(new(gid, o));
 
-            data.Users.Add(new GeneratedUser(gid, role));
+            data.Users.Add(new GeneratedUser(gid, role, $"{firstName} {lastName}", email,
+                                             homeOrg, homeCity, categoryGrant, orgGrant, isStar));
         }
 
         // User first (tenant DB), then its login (TenantConfig), then activities and grants.
@@ -107,6 +130,9 @@ public static partial class UserGenerator
         Console.WriteLine($"  dbo.[User]: {users.Count,7:N0} rows (UserIds {firstRandomUserId}..{firstRandomUserId + s.Users - 1}; 1..{s.ReservedTestUsers} reserved)");
         Console.WriteLine($"    roles: {mix}");
         Console.WriteLine($"  UserLogin: {logins.Count:N0} | activities: {activities.Count:N0} | grants: category {categoryGrants.Count:N0}, org {orgGrants.Count:N0}, region {regionGrants.Count:N0}");
+        var star = data.Users.FirstOrDefault(u => u.IsStar);
+        if (star is not null)
+            Console.WriteLine($"    star buyer: {star.FullName} <{star.Email}>");
     }
 
     /// <summary>Exact role counts (floor of each share, rest = requesters), shuffled with the seed.</summary>

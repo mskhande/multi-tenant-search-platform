@@ -6,7 +6,8 @@
     "regionLevels":   [6, 40, 250],
     "users": 1000,
     "suppliers": 3000,
-    "items": 60000
+    "items": 60000,
+    "asOfDate": "2026-12-15"
   },
   "Tenant_Globex": {
     "reservedTestUsers": 3,
@@ -15,6 +16,7 @@
     "regionLevels":   [6, 40, 250],
     "users": 30,
     "suppliers": 100,
-    "items": 200
+    "items": 200,
+    "asOfDate": "2026-12-15"
   }
 }
