@@ -3,12 +3,13 @@ using Microsoft.Data.SqlClient;
 
 namespace Infrastructure;
 
-/// <summary>Where a tenant lives (TenantConfig.dbo.Tenant).</summary>
+/// <summary>Where a tenant lives: its database, search cluster and alias (TenantConfig).</summary>
 public sealed class Tenant
 {
     public int TenantId { get; init; }
     public string DatabaseName { get; init; } = "";
     public string SearchIndexAlias { get; init; } = "";
+    public string SearchEndpoint { get; init; } = "";
     public byte Status { get; init; }
 }
 
@@ -25,7 +26,12 @@ public static class TenantResolver
     {
         await using var connection = new SqlConnection(DbConnections.TenantConfig);
         var tenant = await connection.QuerySingleOrDefaultAsync<Tenant>(
-            "SELECT TenantId, DatabaseName, SearchIndexAlias, Status FROM dbo.Tenant WHERE DatabaseName = @databaseName;",
+            """
+            SELECT t.TenantId, t.DatabaseName, t.SearchIndexAlias, t.Status, c.Endpoint AS SearchEndpoint
+            FROM dbo.Tenant t
+            JOIN dbo.SearchCluster c ON c.ClusterId = t.SearchClusterId
+            WHERE t.DatabaseName = @databaseName;
+            """,
             new { databaseName });
 
         if (tenant is null || !string.Equals(tenant.DatabaseName, databaseName, StringComparison.Ordinal))
