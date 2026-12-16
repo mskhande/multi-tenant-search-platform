@@ -28,9 +28,9 @@ Search for business documents across many client companies (tenants), where ever
 | Reference data (document types, statuses, activities, access rules, tree roots) | ✅ Built |
 | Two tenant databases from the same template (`Tenant_Acme`, `Tenant_Globex`) | ✅ Built |
 | PASS/FAIL SQL check scripts: 67 tenant checks + 8 TenantConfig checks | ✅ All passing |
-| **Data generator** (C# + Bogus, fixed seed, `SqlBulkCopy`, safety checks, `--reset`) | ✅ Built: masters, contracts, P2P chains |
-| Post-load data checks run by the generator: 8 | ✅ All passing |
-| Planted leak-test data (`ZZ-Test` branch, 14 test users, 188 documents) | 🔨 Next |
+| **Data generator** (C# + Bogus, fixed seed, `SqlBulkCopy`, safety checks, `--reset`) | ✅ Built: masters, contracts, P2P chains, planted test data |
+| Post-load data checks run by the generator: 10 | ✅ All passing |
+| Planted leak-test data (`ZZ-Test` branch, 14 test users, 188 documents) | ✅ Loaded; the leak tests that use it come with the search API |
 | Elasticsearch mapping (`es/tenant-template/index_v1.json`, 132 fields, strict) | ✅ Designed, not yet loaded |
 | Rule engine, search API, leak test suite | ⏳ Planned (Phase 1) |
 | Architecture decisions (ADR-001 to ADR-004) and test-data specification | ✅ Written |
@@ -39,7 +39,7 @@ Search for business documents across many client companies (tenants), where ever
 
 | Metric | Value |
 |---|---|
-| Documents generated (`Tenant_Acme`, dev size) | 100,007 in 50 s end to end, incl. post-load checks |
+| Documents generated (`Tenant_Acme`) | 1,000,191 in 7 min 27 s end to end, incl. post-load checks (100,007 in 50 s) |
 | Master data generated | 70,219 tree nodes, 3,000 suppliers, 60,000 items, 1,000 users in 7.7 s |
 | Repeatability | Same seed → identical data after `--reset` |
 | Search latency, sync lag, leak tests | Not measured yet (Phase 1–2) |
@@ -48,8 +48,8 @@ Search for business documents across many client companies (tenants), where ever
 
 **Phase 1: core (target end of December 2026)**
 - [x] Tenant schema, reference data, two tenants, SQL checks
-- [x] Data generator: trees, users, suppliers, items, contracts, P2P chains (100k documents)
-- [ ] Planted leak-test data, 1M-document showcase run
+- [x] Data generator: trees, users, suppliers, items, contracts, P2P chains
+- [x] Planted leak-test data, 1M-document showcase run
 - [ ] Elasticsearch index, aliases and first bulk load
 - [ ] Rule engine: parser + Elasticsearch compiler
 - [ ] Search API, global search with per-type counts, document-open check

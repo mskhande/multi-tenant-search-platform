@@ -10,9 +10,8 @@ Users must see only the documents they are entitled to, both in search and when 
 document. Access depends on who created a document, who is a stakeholder on it, and where it
 sits in three hierarchies (Category, Organisation, Region).
 
-Lessons from past production experience shape this design: a shared generic auth token with
-wrong permissions can cause wrong access-control results to be cached and silently widen
-access. Hence: no hidden defaults, least privilege,
+The main risk in a system like this is access that widens silently: a shortcut, a hidden
+default or a stale cached result gives no error. Hence: no hidden defaults, least privilege,
 empty values never mean "everything", and every access result must be traceable.
 
 ## Scope
@@ -228,8 +227,7 @@ Expression -> parse -> syntax tree -> Elasticsearch bool filter
   be indexed yet; the save response returns the saved document).
 - The central query builder is the only code that builds access filters or ES queries.
 - **No bypass in the API.** Every search API query carries the access filter; there is no
-  "skip access" flag or privileged path (a generic token with a privileged path is the incident
-  described in Context). Tenant admins go through the same filter with grants on the three
+  "skip access" flag or privileged path (one mistake on such a path would expose everything). Tenant admins go through the same filter with grants on the three
   roots. Operations / routine jobs that need unfiltered data use separate admin tools with
   their own ES credential (read-only where possible), never exposed to users, and every run is
   written to the audit log.
@@ -261,8 +259,7 @@ manages the cache) are **two components inside one service**, not separate servi
   **all** document types at once -> cached; later calls for any document type hit the cache.
 - **The login token carries `tenantId` + `globalUserId` only.** Activities and grants are
   loaded by the DAC service from the tenant DB and kept in the user cache, never put in the
-  token (lesson from the generic-token incident: stored permissions must not be trusted
-  blindly).
+  token (permissions stored in a token can be stale and must not be trusted blindly).
 - **Invalidation**, triggered by CDC events from the existing Debezium pipeline:
   - Rule, condition, attribute or setting change -> delete `rules:{tenantId}` and `dac:{tenantId}`
   - User's activities, grants or IsActive change -> `HDEL dac:{tenantId} {globalUserId}`
@@ -289,7 +286,7 @@ manages the cache) are **two components inside one service**, not separate servi
 | One rule per activity (old draft) | Real users hold combinations of activities; priority + have / must-not-have conditions express them |
 | Activity conditions as JSON lists in one table | Readable, but no foreign keys: a deleted activity could silently widen access; rows + a readable view instead |
 | One direction column per tree | A new tree would need a schema change; rows per tree attribute instead |
-| Permissions inside the login token | Can be stale or wrong and get trusted blindly (generic-token incident) |
+| Permissions inside the login token | Can be stale or wrong and get trusted blindly |
 | Rule engine and access control as separate services | Extra network calls and failure points for no benefit; two components in one service |
 | A "skip access" flag for internal callers | One wrong token or flag exposes everything; admin tools use a separate path instead |
 | Global search counts without the access filter | Counts would reveal that hidden documents exist |
