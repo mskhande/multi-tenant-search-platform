@@ -1,8 +1,7 @@
-namespace DataGenerator;
+namespace Core;
 
 /// <summary>
 /// GlobalUserId = TenantId x 10^10 + UserId (ADR-001). The ONLY code that builds or splits it.
-/// Moves to the shared /Core project when that project is created (session 10).
 /// </summary>
 public static class UserKey
 {
