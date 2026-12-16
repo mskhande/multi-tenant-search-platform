@@ -7,9 +7,12 @@ namespace DataGenerator.Generators;
 /// Builds the Category, Organisation and Region trees under their business roots, level by level:
 /// each level is bulk-inserted before the next, so the loop triggers always find the parent.
 /// IDs are sequential from 3 (1 = technical root, 2 = business root, both from 007_reference_data).
+/// Last, each tree gets the hidden ZZ-Test branch (planted leak-test data, test-data.md section 3),
+/// beside the business root. It comes after the random nodes, so their IDs never change.
 /// </summary>
 public static class TreeGenerator
 {
+    private const int TechnicalRootId = 1;
     private const int BusinessRootId = 2;
     private const int FirstGeneratedId = 3;
     private const int MaxDepth = 4;            // business root + 4 levels (test-data.md)
@@ -24,6 +27,14 @@ public static class TreeGenerator
         await BuildCategoryAsync(options, conn, data);
         await BuildOrganisationAsync(options, conn, data);
         await BuildRegionAsync(conn, data);
+
+        // ZZ-Test branch: after the random nodes (IDs continue), before the index is loaded (so it knows them).
+        data.ZzCategory = await AddZzTestAsync(conn, "dbo.Category", NextId(data.CategoryLevels),
+            (id, parentId, name) => new CategoryRow(id, parentId, name));
+        data.ZzOrg = await AddZzTestAsync(conn, "dbo.Organisation", NextId(data.OrgLevels),
+            (id, parentId, name) => new OrganisationRow(id, parentId, name));
+        data.ZzRegion = await AddZzTestAsync(conn, "dbo.Region", NextId(data.RegionLevels),
+            (id, parentId, name) => new RegionRow(id, parentId, name));
 
         // Parent / level lookups for users and documents (home org, grants, ancestor mappings).
         data.CategoryTree = await TreeIndex.LoadAsync(conn, "dbo.Category", "CategoryId", "Category");
@@ -130,6 +141,37 @@ public static class TreeGenerator
             Console.WriteLine($"  dbo.Region L{depth}: {rows.Count,7:N0} nodes");
             data.RegionLevels.Add(rows.Select(x => x.RegionId).ToArray());
         }
+    }
+
+    // ------------------------------ ZZ-Test -------------------------------
+    /// <summary>First free ID after the random nodes of a tree.</summary>
+    private static int NextId(List<int[]> levels) => FirstGeneratedId + levels.Sum(level => level.Length);
+
+    /// <summary>
+    /// Adds the 8 ZZ-Test nodes under the technical root (same shape in all three trees),
+    /// parents first. No randomness. Returns their IDs for the planted users and documents.
+    /// </summary>
+    private static async Task<ZzTestNodes> AddZzTestAsync<TRow>(
+        string conn, string table, int firstId, Func<int, int, string, TRow> makeRow)
+    {
+        var n = new ZzTestNodes(
+            Zz: firstId,
+            A: firstId + 1, B: firstId + 2,
+            A1: firstId + 3, B1: firstId + 4, B2: firstId + 5,
+            A1a: firstId + 6, B1a: firstId + 7);
+
+        var levels = new List<TRow[]>
+        {
+            new[] { makeRow(n.Zz, TechnicalRootId, "ZZ-Test") },
+            new[] { makeRow(n.A, n.Zz, "ZZ-Test A"), makeRow(n.B, n.Zz, "ZZ-Test B") },
+            new[] { makeRow(n.A1, n.A, "ZZ-Test A1"), makeRow(n.B1, n.B, "ZZ-Test B1"), makeRow(n.B2, n.B, "ZZ-Test B2") },
+            new[] { makeRow(n.A1a, n.A1, "ZZ-Test A1a"), makeRow(n.B1a, n.B1, "ZZ-Test B1a") },
+        };
+        foreach (var rows in levels)
+            await BulkWriter.WriteAsync<TRow>(conn, table, rows);
+
+        Console.WriteLine($"  {table} ZZ-Test: {levels.Sum(rows => rows.Length)} nodes (IDs {n.Zz}..{n.B1a})");
+        return n;
     }
 
     // ------------------------------ Shared --------------------------------

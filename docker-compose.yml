@@ -14,7 +14,7 @@ services:
       - "1433:1433"
     volumes:
       - sqlserver-data:/var/opt/mssql
-    mem_limit: 2g
+    mem_limit: 5g
  
   elasticsearch:
     image: docker.elastic.co/elasticsearch/elasticsearch:9.3.2
