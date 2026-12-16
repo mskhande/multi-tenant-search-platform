@@ -1,6 +1,6 @@
 # Test Data Specification
 
-- **Status:** Draft for review (2026-12-11; review fixes: sequence, tree mappings, helper users, status name, admin counts;
+- **Status:** Built (2026-12-17: ZZ-Test branch, test users, planted documents, Globex, 1M run; 2026-12-11; review fixes: sequence, tree mappings, helper users, status name, admin counts;
   2026-12-12: rules per document type, full token names, missing-mapping tests moved to Organisation;
   2026-12-14: generator part 1 built: tree shape, `tenants.json`, `--reset`, reserved UserIds, user activities and grants;
   2026-12-15: generator part 2 designed and built: chains, contracts, dates, statuses, mappings, batching, codes)
@@ -51,7 +51,7 @@ The data generator builds two things in one run:
   3. `DocumentNumbering`: `CounterYear` = as-of year, `NextNumber` = highest **random** number + 1
      (the planted range 900001+ is ignored)
   4. `Contract.SpendToDate` = sum of its linked POs (cancelled POs excluded)
-- **Post-load checks** (PASS/FAIL, printed by the generator):
+- **Post-load checks** (10, PASS/FAIL, printed by the generator):
   - no `TMP-` codes left
   - `DocumentNumbering`: `CounterYear` = as-of year, `NextNumber` > the highest random number of that year
   - current value of `UserIdSeq` >= `MAX(UserId)`
@@ -61,12 +61,16 @@ The data generator builds two things in one run:
   - no random document is mapped to the technical root, the business root or a `ZZ-Test` node
   - PO line `ReceivedQuantity` = sum of its posted receipt lines; `InvoicedQuantity` = sum of its
     invoice lines
+  - no random document uses a test user (creator or stakeholder)
+  - Acme: the 23 planted groups match section 6 exactly (count, mappings, creator, stakeholders);
+    other tenants: no planted documents
 - **Demo personas**: the run ends with documents per type and the busiest users (star buyer,
   busiest buyer / AP clerk / receiver, top requester, top supplier) with their emails.
 - **Sizes:** `--docs` setting (counts Document rows of all types, contracts included). Dev default:
-  Acme 100k. Showcase: Acme 1M. Globex: 10k. Later (session 9): named size profiles in
-  `tenants.json` (e.g. `xl` = 100k categories / 10k orgs / 5M documents) with the same ratios.
-- The 1M dataset is generated once and kept (backup with a SQL `.bak` after generating).
+  Acme 100k. Showcase: Acme 1M. Globex: 10k. The planted documents come on top of `--docs`.
+  Named size profiles were considered and dropped (Dec 17): only the document count changes.
+- The 1M dataset is generated once and kept (backup with a SQL `.bak` after generating;
+  back up `TenantConfig` with it, because it holds the users' logins).
   Mapping changes are tried on Globex first, then Acme is reindexed.
 
 ## 2. Random data
@@ -128,6 +132,8 @@ The data generator builds two things in one run:
   PO lines linked to a contract line use its `AgreedUnitPrice`. Draft contracts are never linked.
 - **Measured (Acme 100k, seed 42):** REQ 23,808 · PO 23,458 · GR 25,293 · INV 24,448 ·
   Contract 3,000 · total 100,007 (the run stops at the chain that reaches `--docs`). 50 s end to end.
+- **Measured (Acme 1M, seed 42, with planted documents):** REQ 236,544 · PO 235,381 · GR 252,871 ·
+  INV 245,370 · Contract 30,025 · total 1,000,191. 7 min 27 s end to end.
 
 **Values**
 - **Dates:** Jan 2024 to the as-of date; chains per year 22% / 33% / 45%; quarter-end months x1.3,
@@ -245,7 +251,7 @@ Emails `zz.<name>@acme.test`. Grants "x3" means the same node in all three trees
 |---|---|---|---|---|
 | 0 | Planter (creator of planted docs) | none | none | **0** |
 | 1 | Platform admin | `Admin` for all 5 types | technical Root x3 | 1 |
-| 2 | Branch buyer | PO Full | A x3 | 1 |
+| 2 | Branch buyer | PO Full + Invoice Full | A x3 | 1 |
 | 3 | Restricted buyer | PO Full + PO Restricted | A x3 | 1 |
 | 4 | Semi user | PO Semi | none | 1 |
 | 5 | No-activity user | none | none | 1 |
@@ -272,8 +278,9 @@ the planted documents it created through the default `Creator` rule.
 ## 6. Planted documents (Acme)
 
 All planted documents: creator = Planter (#0) unless stated, no stakeholders unless stated,
-codes from a reserved range (`PO-2026-900001` onwards), names starting `ZZ-P` (e.g.
-`ZZ-P01-001`), date 2026-06-01, one free-text line, USD 1,000, supplier `ZZ Test Supplier`,
+codes from a reserved range (`PO-2026-900001` onwards), names `ZZ-{group}-{number}` (e.g.
+`ZZ-P01-001`, `ZZ-I01-001`, `ZZ-C01-001`), created before the random documents so
+`DocumentId` is always 1-188, date 2026-06-01, one free-text line, USD 1,000, supplier `ZZ Test Supplier`,
 status Sent to Supplier (POs) / Received (invoices) / Active (contracts). These status names
 must exist exactly like this in the reference data.
 
@@ -320,7 +327,7 @@ must exist exactly like this in the reference data.
 | # | User | Must see | Must NOT see | Proves |
 |---|---|---|---|---|
 | 1 | Platform admin | every document of every type, except P06 (8) | P06 | root grants see all; a missing mapping fails even for admins |
-| 2 | Branch buyer | **55 POs** (P01-P03) | P04-P15 | subtree only; parent, sibling, wrong org, missing mapping hidden |
+| 2 | Branch buyer | **55 POs** (P01-P03), **6 invoices** (I01) | P04-P15, I02 | subtree only; parent, sibling, wrong org, missing mapping hidden; the Organisation rule on invoices |
 | 3 | Restricted buyer | **6 POs** (P14) | P01-P03 | "must NOT have" blocks rule 1; falls to default |
 | 4 | Semi user | **17 POs** (P11 + P12) | all others | creator + stakeholder only |
 | 5 | No-activity user | **3 POs** (P13) | all others | default rule = own documents |
