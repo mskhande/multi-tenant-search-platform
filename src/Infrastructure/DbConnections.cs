@@ -1,6 +1,6 @@
 using Microsoft.Data.SqlClient;
 
-namespace DataGenerator;
+namespace Infrastructure;
 
 /// <summary>
 /// Local dev connections. The password comes from the repo's .env
@@ -28,7 +28,7 @@ public static class DbConnections
         Password = Password.Value,
         InitialCatalog = database,
         TrustServerCertificate = true,
-        ApplicationName = "DataGenerator"
+        ApplicationName = AppDomain.CurrentDomain.FriendlyName   // DataGenerator, SearchLoader, ...
     }.ConnectionString;
 
     private static string LoadPassword()
