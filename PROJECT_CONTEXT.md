@@ -11,8 +11,8 @@
 **Goal:** Open-source portfolio project showing Principal-level design of multi-tenant search,
 data sync and data access control in a SaaS setting.
 **Domain:** Procure-to-Pay (P2P): Requisition, Purchase Order, Goods Receipt, Invoice, Contract.
-**Timeline:** ~3 hours/day, 4 days/week (weekend course from ~Dec 19). Phase 1: 6 sessions
-left (10–15, as of Dec 17), target **~Dec 28**. Phase 2 core: ~15–18 sessions, target **Jan 31, 2027** (course in
+**Timeline:** ~3 hours/day, 4 days/week (weekend course from ~Dec 19). Phase 1: 5 sessions
+left (11–15, as of Dec 17), target **~Dec 28**. Phase 2 core: ~15–18 sessions, target **Jan 31, 2027** (course in
 full swing from Feb). February onwards: Phase 2 leftovers between course homework + Phase 3
 (UI ~1 week, agent ~1–2 weeks).
 
@@ -216,6 +216,7 @@ Client → .NET Web API ──(writes)──> Tenant DB (one per tenant)
   /Infrastructure   SQL, ES, Mongo, Redis clients; credential encryption
   /Tools            Ops console tool (set/get/decrypt server and cluster passwords)
   /DataGenerator    Fake data generator (100k → millions)
+  /SearchLoader     Bulk load SQL → Elasticsearch (`load`, `show`)
   /Ui               Blazor demo UI (Phase 3)
 /tests
   /UnitTests
@@ -315,9 +316,9 @@ Client → .NET Web API ──(writes)──> Tenant DB (one per tenant)
   - [x] Part 3 (Dec 17): ZZ-Test branch, 15 test users, 188 planted documents (DocumentIds 1-188),
         Globex 10k, Acme 1M (1,000,191 docs in 7 min 27 s), `.bak` of Acme + TenantConfig;
         10 post-load checks PASS. Size profiles dropped (`--docs` is enough)
-- [ ] Shared search-document builder (`BuildSearchDocsAsync`) used by the bulk loader now and
-      the Phase 2 indexer later
-- [ ] ES index + aliases + initial bulk load
+- [x] Shared search-document builder (`Core/Search/SearchDocBuilder`) used by the bulk loader now and
+      the Phase 2 indexer later (Dec 17)
+- [x] ES index + aliases + initial bulk load (Dec 17: Globex 10k, Acme 1M)
 - [ ] Rule engine: parser + ES compiler + leak tests
 - [ ] Search API (keyword, filters, aggregations, access filter) + document-open access check
       (`GET /api/documents/{documentId}/access` → 200 / 403 / 401; no UI in Phase 1)
@@ -334,17 +335,15 @@ Client → .NET Web API ──(writes)──> Tenant DB (one per tenant)
    suppliers, items, users
 8. ✅ Generator 2 (Dec 15): design (10 decisions) + build in 4 groups, 100k Acme run
 9. ✅ Generator 3 (Dec 17): ZZ-Test, test users, planted documents, Globex 10k, 1M run + `.bak`
-→ NEXT: 10. ES index + aliases + first bulk load (shared search-document builder)
-11–12. Rule engine (parser + ES compiler)
+10. ✅ ES index + aliases + first bulk load, shared search-document builder (Dec 17)
+→ NEXT: 11–12. Rule engine (parser + ES compiler)
 13–14. Search API + global search + document-open check + dev login + `.http` demo
 15. Leak test suite → Phase 1 done
 Credential encryption + ops tool → February (decided Dec 12).
 Protect sessions 10–15 (the core proof). If slipping further, trim generator realism first.
-Parked from session 8: measure ancestors vs descendants
-with real `pathIds` + ES size (session 10; SQL preview on 100k: ~8.5 vs ~532 IDs per document,
-~62×); query catalogue as the first step of the search API design (sessions 13–14).
+Parked: stemming ("laptop" does not find "Laptops") + query catalogue as the first step of the search API design (sessions 13–14).
 Machine: Windows, 16 GB RAM, ~500 GB free. SQL Server: max memory 4 GB inside a 5 GB container.
-Session 10: check Docker's total memory (SQL + ES together). Backups: `C:\dev\backups`. Never `docker compose down -v` (deletes data).
+Docker total ~10 GB (`.wslconfig`): SQL 5 + ES 2 + Kibana 1. Backups: `C:\dev\backups`. Never `docker compose down -v` (deletes data).
 
 ### Phase 2 — Sync & Operations (core target: Jan 31, 2027)
 **Core by Jan 31, in this order:** CDC + Debezium + Redpanda (3–4) → indexer v1 + v2 (4–5) →
@@ -421,6 +420,8 @@ options in the search API (sortable fields, default sort, relevance vs date; wit
 | Metric | Value |
 |---|---|
 | Tenants / documents in SQL | Acme 1,000,191 (7 min 27 s end to end; 100,007 in 50 s); Globex 10,000 |
+| Bulk load SQL → ES | Acme 1,000,191 docs in 3 min 57 s, 2.2 GB; Globex 10,000 in 5.6 s |
+| Category IDs per document | 8.5 (ancestors) vs 523 (descendants): 62× fewer, 1M docs |
 | ES sync lag (p95) | |
 | Search latency (p95) | |
 | Throughput (req/s) | |
@@ -431,6 +432,7 @@ options in the search API (sortable fields, default sort, relevance vs date; wit
 ## 9. Session Log (newest first)
 | Date | What was done | Next step | Open issues |
 |---|---|---|---|
+| 2026-12-17 | Session 10. Solution `MultiTenantSearch.slnx` (Core, Infrastructure, SearchLoader + DataGenerator, .NET 10). Decisions: builder reads set-based through procedures, one per owning product team + one common (Core Platform + Search; changes only if they help more than one type); the platform makes both calls, teams return supplier / sub-type / links in a fixed format; strategy pattern with a lookup list; types without access fields never enter the index (users, pending tasks = own index + API; suppliers can join with their own people and trees); tree parents in memory, names from SQL, Redis possible later behind `ITreePaths`; failed load = start again. Bulk loader: next version, 1,000 x 4 parallel, counts per type, atomic alias switch. Results: Globex 10,000 in 5.6 s, Acme 1,000,191 in 3 min 57 s (2.2 GB), strict mapping accepted every document. `pathIds` total 8,481,077 = independent SQL result; 62x fewer IDs than descendants. Hand-written access filter for the branch buyer returned exactly 55 POs (design check, not yet the leak tests). | Sessions 11–12: rule engine (parser + ES compiler) | Stemming (s13–14); `_update_by_query` vs RowVersion (Phase 2) |
 | 2026-12-17 | Generator part 3. ZZ-Test branch (8 nodes x 3 trees, after the random nodes), 15 planted Acme users + 3 Globex users (twin = UserId 3), 188 planted documents created first (DocumentIds always 1-188, codes 900001+). Decisions: size profiles dropped; branch buyer also gets Invoice Full (must see 6 invoices, so the Organisation rule is proven by a normal user); no planted REQ / GR (same rule as invoices; session 15 checks that all three types have the same rule saved). Post-load checks 8 → 10, incl. a group-by-group comparison with test-data.md. SQL Server container 2 → 5 GB, max memory 4 GB. Globex 10k first run OK; Acme 1,000,191 docs in 7 min 27 s; Acme + TenantConfig backed up. | Session 10: ES index + aliases + first bulk load | Leak tests: compare document IDs as well as counts (s15); rename via update-by-query can clash with RowVersion as ES version (Phase 2 indexer design) |
 | 2026-12-15 | Generator part 2. Design (10 decisions): chain mix is the truth (per-type totals = result); DocumentSubType seeded in 007 (template, not generator); fixed as-of date 2026-12-15, growth 22/33/45, quarter-end spikes, chains stop at as-of (freshness later via an activity simulator through SaveAsync, not top-ups); amounts / lines defaults; statuses derived from facts + recent rule, workflow codes as enums; contracts first (from Jan 2023); people with home org / city, derived grants, star buyer Manas Khande, demo personas; tree mappings follow people and lines, level mix L1 5 / L2 12 / L3 18 / leaf 65; codes TMP- then SQL renumber in date order, 900k guard, NextNumber ignores planted range; batches of 25k whole chains, one transaction each. Build: 4 groups (foundation, people, documents, finish) + 007 sub-types + checks 18-19. 65,000+ fix (categoryLevels 62,100 → 65,072 business nodes). Result: Acme 100,007 docs in 50 s, first run without errors, 8 post-load checks + 67 tenant checks PASS. `sql/dev/explore_generated_data.sql` added (per-document levels close to target; pathIds ~8.5 vs ~532 descendants IDs per document). | Session 9: ZZ-Test, test users, planted docs, Globex 10k, size profiles, 1M run + `.bak` | Size profiles + 900k guard (s9); real pathIds/ES measurement (s10); query catalogue (s13–14); busiest AP clerk skew stronger than buyers (kept, realistic) |
 | 2026-12-14 | Generator part 1 built (C# console, Bogus, `SqlBulkCopy` with CheckConstraints + FireTriggers + KeepIdentity + TableLock, columns mapped by name). Decisions: arguments only (`--tenant` exact and case-sensitive, `--seed` 42, `--docs`, `--reset`) + 10 s summary; `tenants.json` = allow-list + sizes; trees = business root + 4 levels (category 12 / 160 / 2,800 / 62,000, org 5 / 40 / 400 / 4,500), weighted random children with exact level totals, sequential IDs from 3, names in `TreeNames.cs`; region = fixed list 6 / 40 / 250; insert order trees → suppliers → items → users; UserIds 1–15 reserved for test users (one `sp_sequence_get_range`), random users from 16; activities + grants by role; names 60/40 Indian/global; `.example` emails; single-threaded; inline parameterised SQL in the generator (procs vs Dapper vs EF decided with the API). Dev tenants registered in TenantConfig (`003_dev_tenants.sql`, placeholder passwords until encryption). Full Acme load in 7.7 s: 70,219 tree nodes, 3,000 suppliers, 60,000 items, 1,000 users + UserLogin; same data after `--reset` (seed proven); sequence and IDENTITY counters ahead of max; 65 tenant checks PASS on loaded data. Moved C# work to Visual Studio Community 2026; fixed a vulnerable transitive package (`Microsoft.Bcl.Cryptography`). | Session 8: documents + chains, first 100k run | `UserKey` moves to `/Core` (session 10); service categories get goods-style names (parked, polish); stale comments in `003` (Cat/Org/Reg) and TenantConfig `001` (UserLogin Status); add a `.slnx`; Globex run not tried yet |

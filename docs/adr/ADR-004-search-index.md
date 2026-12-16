@@ -1,7 +1,7 @@
 # ADR-004: Search Index and Global Search
 
 - **Status:** Accepted
-- **Date:** 2026-12-10 (split out of ADR-002 and ADR-003; decisions from the ES mapping session); 2026-12-11 (example values, node moves); 2026-12-12 (tree shape contract)
+- **Date:** 2026-12-10 (split out of ADR-002 and ADR-003; decisions from the ES mapping session); 2026-12-11 (example values, node moves); 2026-12-12 (tree shape contract); 2026-12-17 (document builder, ownership of read procedures, bulk load)
 - **Decider:** Manas Khande
 
 ## Context
@@ -252,6 +252,59 @@ SearchFieldBoost        (tenant DB)
   `007_reference_data.sql` inserts the 13 rows). The database rejects wildcards and spaces in
   `FieldKey` (CHECK).
 
+### Building the search document (2026-12-17)
+
+One builder (`Core/Search/SearchDocBuilder`) turns SQL data into search documents. The bulk load uses
+it now; live sync will use the same code.
+
+```
+platform's builder
+  1. dbo.Document_GetForSearch     creator, stakeholders, trees, RowVersion   (one call per batch)
+  2. the type's class + procedure  its own object, supplier, sub-type, links  (one call per type)
+  3. tree paths                    ancestors of the mapped nodes
+  4. document = 1 + 3 + supplier, sub-type and links from 2;  {docTypeKey} = the type's own object
+```
+
+- **Strategy pattern:** one class per document type (`ISearchDocSource`), found by `DocTypeId` in a lookup
+  list. The builder never names a type, so a new type changes no platform code.
+- **Ownership:** `Document_GetForSearch` belongs to the Core Platform and Search teams; each
+  `{Type}_GetForSearch` belongs to its product team. A change to the common procedure is accepted only
+  if it helps more than one document type (security fixes excepted).
+- **The platform makes both calls.** A team's class never calls the common procedure and never sees the
+  `document` object, so no team can forget or overwrite the fields that decide who can see a document.
+  Teams return supplier, sub-type and links in one fixed format; the platform places them.
+- **No access fields, no entry to this index.** A type outside the `Document` tables (e.g. suppliers) says
+  `UsesDocumentData = false` and supplies creator, people and trees itself, in the same shape, so the same
+  rules work. Types with their own access design (users, pending tasks) get their own index, indexer and
+  API, and never appear in global search.
+- **Reading:** set-based, one call per batch, never one per document. All calls of a batch run in one
+  SNAPSHOT transaction, so header, lines and `RowVersion` belong to the same moment.
+- **Tree paths:** only parent IDs are kept in memory (4 bytes per node, about 0.3 MB for 70,000 nodes);
+  node names come from SQL, because names can change and parents cannot. An unknown node reloads the tree
+  once; if it is still unknown the batch stops. A path is never guessed.
+  For a large multi-tenant service, the same interface (`ITreePaths`) can be backed by Redis, falling back
+  to SQL + memory when Redis is down, with one load per tenant at a time.
+
+### Bulk load (2026-12-17)
+
+`SearchLoader load <tenant database>`: create the next version (`acme_v1`, `acme_v2`, ...) with refresh off ->
+load in batches of 1,000, at most 4 in parallel -> compare counts per type with SQL -> switch all aliases in
+one atomic call. The alias moves only if every count matches.
+- **No resume.** A failed load is run again from the start: nobody uses the index before the alias moves.
+- The limits on batch size and parallel batches protect the process: documents in flight, not trees, are
+  what can exhaust memory. Migrations run as a separate process from live sync.
+- `RowVersion` is the external version. A later `_reindex` (version upgrade, new mapping) must keep it
+  (`version_type: external`); otherwise versions restart at 1 and an old event could overwrite newer data.
+
+**Measured (Acme, 1,000,191 documents, local machine):** 3 min 57 s, 2.2 GB, all counts equal to SQL.
+Category tree: 8.5 IDs per document, against 523 if descendants were stored (62 times more). The total
+in the index (8,481,077) equals an independent SQL calculation.
+
+**Open points**
+- Plain word matching: "laptop" does not find "Laptops". Stemming is decided with the search API.
+- `_update_by_query` (name-change rule) raises the document version by itself, which can collide with
+  `RowVersion`. Decide with the live-sync design; alternative: rebuild the affected documents.
+
 ## Options Considered
 
 | Topic | Rejected | Reason |
@@ -274,6 +327,10 @@ SearchFieldBoost        (tenant DB)
 | Money | `double` | Rounding errors; `scaled_float` is exact to 4 decimals |
 | Hierarchy path | `path: [{id, name}]` | Ancestor names are display-only and would need reindexing on every ancestor rename; `pathIds` only |
 | Approval order | Index `ApprovalSequence` | Pairing person + sequence needs `nested`; approval progress is workflow data owned by product teams |
+| Reading SQL | One JOIN over all tables | Rows multiply (20 lines x 4 people x 3 categories = 240 rows instead of 29) |
+| Common procedure | Called inside each team's procedure | A team could skip or change the access fields |
+| Links | A shared `Document_Link` table | The same link stored twice; the two copies could drift apart |
+| Tree paths | Recursive SQL for every batch | Repeats the same work on the server that users are busy on |
 | Search boosts | A tenant-editable setting | Boost rows decide which fields are searched; kept with development teams |
 
 ## Consequences

@@ -14,7 +14,7 @@ Search for business documents across many client companies (tenants), where ever
 
 - **No bypass, not even for admins.** Every query, including search counts and the document-open check, carries an access filter. Admins get the same filter with grants at the top of each tree; there is no "skip access" flag.
 - **Access rules compiled to Elasticsearch.** Rules such as `Creator | Stakeholder | (Category & Organisation)` are parsed and turned into one Elasticsearch filter. One compiler, used everywhere; rules never run in SQL.
-- **Up-and-down visibility on large trees.** Category, organisation and region trees (a 65,000-node category tree in the test data). Documents store their ancestors, never descendants, so the filter does not grow with the tree: about 8.5 tree IDs per document instead of about 530 (measured on the generated data).
+- **Up-and-down visibility on large trees.** Category, organisation and region trees (a 65,000-node category tree in the test data). Documents store their ancestors, never descendants, so the filter does not grow with the tree: 8.5 category IDs per document instead of 523 (measured on 1 million documents).
 - **Strict tenant isolation.** One SQL Server database and one Elasticsearch index per tenant. The login token carries identity only (tenant and user), never permissions.
 - **Proof before claims.** Leak tests use planted documents and test users with exact expected counts, known by construction, so a wrong result shows up as a number mismatch.
 
@@ -31,7 +31,9 @@ Search for business documents across many client companies (tenants), where ever
 | **Data generator** (C# + Bogus, fixed seed, `SqlBulkCopy`, safety checks, `--reset`) | ✅ Built: masters, contracts, P2P chains, planted test data |
 | Post-load data checks run by the generator: 10 | ✅ All passing |
 | Planted leak-test data (`ZZ-Test` branch, 14 test users, 188 documents) | ✅ Loaded; the leak tests that use it come with the search API |
-| Elasticsearch mapping (`es/tenant-template/index_v1.json`, 132 fields, strict) | ✅ Designed, not yet loaded |
+| Elasticsearch mapping (`es/tenant-template/index_v1.json`, 132 fields, strict) | ✅ Loaded for both tenants |
+| Search document builder: one common read procedure + one per document type, one class per type | ✅ Built |
+| Bulk loader: versioned index, count check per type, atomic alias switch | ✅ Built |
 | Rule engine, search API, leak test suite | ⏳ Planned (Phase 1) |
 | Architecture decisions (ADR-001 to ADR-004) and test-data specification | ✅ Written |
 
@@ -42,6 +44,8 @@ Search for business documents across many client companies (tenants), where ever
 | Documents generated (`Tenant_Acme`) | 1,000,191 in 7 min 27 s end to end, incl. post-load checks (100,007 in 50 s) |
 | Master data generated | 70,219 tree nodes, 3,000 suppliers, 60,000 items, 1,000 users in 7.7 s |
 | Repeatability | Same seed → identical data after `--reset` |
+| Elasticsearch bulk load (`Tenant_Acme`) | 1,000,191 documents in 3 min 57 s, 2.2 GB, all counts equal to SQL |
+| Category IDs stored per document | 8.5 (ancestors) vs 523 (descendants, the rejected design) |
 | Search latency, sync lag, leak tests | Not measured yet (Phase 1–2) |
 
 ## Roadmap
@@ -50,7 +54,7 @@ Search for business documents across many client companies (tenants), where ever
 - [x] Tenant schema, reference data, two tenants, SQL checks
 - [x] Data generator: trees, users, suppliers, items, contracts, P2P chains
 - [x] Planted leak-test data, 1M-document showcase run
-- [ ] Elasticsearch index, aliases and first bulk load
+- [x] Elasticsearch index, aliases and first bulk load
 - [ ] Rule engine: parser + Elasticsearch compiler
 - [ ] Search API, global search with per-type counts, document-open check
 - [ ] Leak test suite
@@ -89,11 +93,18 @@ Requirements: Docker Desktop, .NET 10 SDK, and a SQL client (VS Code with the "S
    - `sql/tenants/acme/000_create_database.sql`
    - In `Tenant_Acme`: `sql/tenant-template/001` to `007`, then the scripts in `sql/tenant-template/tests/`
    - Every check script prints PASS or FAIL per check and a summary.
+   - `powershell -ExecutionPolicy Bypass -File sql\deploy-search-procedures.ps1` creates the search procedures in
+     both tenants (needs `Tenant_Globex` too: same steps as Acme).
 4. Generate data (test tenants only; the tenant must be in `src/DataGenerator/tenants.json` and empty):
    ```
    dotnet run --project src/DataGenerator -- --tenant Tenant_Acme --docs 100000 --seed 42
    ```
    Add `--reset` to drop and rebuild the test tenant first. The generator prints a summary and waits 10 seconds before it starts, runs the post-load checks, and prints demo personas at the end.
+5. Build the search index from SQL (Elasticsearch must be running):
+   ```
+   dotnet run --project src/SearchLoader -- load Tenant_Acme
+   ```
+   `show Tenant_Acme <document ID>` prints one complete search document.
 
 All credentials in this repository are local dummies. Never commit a real `.env`.
 
@@ -105,8 +116,12 @@ es/tenant-template/   Elasticsearch index settings + mapping (same for every ten
 sql/tenantconfig/     Tenant routing + user login database
 sql/tenant-template/  Tenant schema 001–007 + PASS/FAIL checks (tests/)
 sql/tenants/          Per-tenant database creation
+sql/tenant-template/search/  Read procedures for search, one file per owning team
 sql/dev/              Read-only queries to explore generated data
 src/DataGenerator/    C# fake-data generator
+src/Core/             Search document builder, one class per document type, shared rules
+src/Infrastructure/   SQL Server and Elasticsearch access
+src/SearchLoader/     Bulk load from SQL into Elasticsearch
 ```
 
 ## Tech stack
