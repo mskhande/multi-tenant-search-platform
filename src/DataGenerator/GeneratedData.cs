@@ -15,6 +15,12 @@ public sealed record GeneratedUser(
     int HomeOrgId, int HomeCityId, int? CategoryGrantId, int? OrgGrantId, bool IsStar);
 
 /// <summary>
+/// IDs of the hidden ZZ-Test branch in one tree (planted leak-test data, test-data.md section 3):
+/// ZZ > A > A1 > A1a, ZZ > B > B1 > B1a, ZZ > B > B2.
+/// </summary>
+public sealed record ZzTestNodes(int Zz, int A, int B, int A1, int B1, int B2, int A1a, int B1a);
+
+/// <summary>
 /// What earlier generators created, kept in memory for later ones
 /// (e.g. users get grants on tree nodes, items go on leaf categories).
 /// Levels: index 0 = L1 (first level under the business root).
@@ -33,4 +39,9 @@ public sealed class GeneratedData
     public TreeIndex CategoryTree { get; set; } = null!;
     public TreeIndex OrgTree { get; set; } = null!;
     public TreeIndex RegionTree { get; set; } = null!;
+
+    // ZZ-Test nodes per tree (TreeGenerator), used only by planted users and documents.
+    public ZzTestNodes ZzCategory { get; set; } = null!;
+    public ZzTestNodes ZzOrg { get; set; } = null!;
+    public ZzTestNodes ZzRegion { get; set; } = null!;
 }

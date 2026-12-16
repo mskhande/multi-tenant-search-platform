@@ -58,9 +58,13 @@ try
     await ItemGenerator.RunAsync(options, tenant, data);
     Console.WriteLine("Users:");
     await UserGenerator.RunAsync(options, tenant, data);
+    Console.WriteLine("Planted test users:");
+    await PlantedUsers.RunAsync(options, tenant, data);
     Console.WriteLine($"Masters done ({timer.Elapsed.TotalSeconds:N1} s)");
 
     var docs = new DocContext(options, tenant, data);
+    Console.WriteLine("Planted test documents:");
+    await PlantedDocuments.RunAsync(tenant, data, docs.Ids);   // first, so they always get DocumentIds 1..188
     Console.WriteLine($"Contracts ({docs.ContractCount:N0}):");
     await ContractGenerator.RunAsync(docs);
     Console.WriteLine("Chains:");
