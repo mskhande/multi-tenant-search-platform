@@ -115,6 +115,20 @@ public sealed class SearchIndexClient : IDisposable
             .ToDictionary(b => b!["key"]!.GetValue<int>(), b => b!["doc_count"]!.GetValue<long>());
     }
 
+    /// <summary>
+    /// Dev / proof only (SearchLoader "access"): counts what an access filter lets through.
+    /// The filter is always placed in bool.filter, exactly as the search API will do it.
+    /// </summary>
+    public async Task<long> CountWithAccessFilterAsync(string alias, JsonObject accessFilter)
+    {
+        var query = new JsonObject
+        {
+            ["query"] = new JsonObject { ["bool"] = new JsonObject { ["filter"] = new JsonArray(accessFilter.DeepClone()) } }
+        };
+        var body = await CallAsync(HttpMethod.Post, $"/{alias}/_count", query, $"count documents in {alias}");
+        return body!["count"]!.GetValue<long>();
+    }
+
     public async Task<long> SizeInBytesAsync(string index)
     {
         var body = await CallAsync(HttpMethod.Get, $"/{index}/_stats/store", null, $"read size of {index}");

@@ -49,4 +49,10 @@ public enum TreeKind { Category, Organisation, Region }
 public interface ITreePaths
 {
     Task<IReadOnlyDictionary<int, int[]>> GetPathsAsync(ITenantSession session, TreeKind tree, IReadOnlyCollection<int> nodeIds);
+
+    /// <summary>
+    /// Same paths, but an unknown node is left out instead of stopping (used for access: one bad grant
+    /// must only switch off that grant, never the user's whole access). The caller reports what is missing.
+    /// </summary>
+    Task<IReadOnlyDictionary<int, int[]>> GetKnownPathsAsync(ITenantSession session, TreeKind tree, IReadOnlyCollection<int> nodeIds);
 }

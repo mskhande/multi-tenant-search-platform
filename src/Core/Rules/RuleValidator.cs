@@ -4,8 +4,13 @@ namespace Core.Rules;
 public enum RuleAttributeKind : byte { UserRef = 1, Tree = 2, FixedValue = 3 }
 public enum ConditionType : byte { AnyOf = 1, NoneOf = 2 }
 
-/// <summary>One row of RuleAttribute. DocTypeId null = usable by every document type.</summary>
-public sealed record RuleAttributeInfo(string Token, RuleAttributeKind Kind, string EsField, int? DocTypeId);
+/// <summary>
+/// One row of RuleAttribute. DocTypeId null = usable by every document type.
+/// Operator, CompareValue and IsArray are used by FixedValue words only (ADR-003).
+/// </summary>
+public sealed record RuleAttributeInfo(
+    string Token, RuleAttributeKind Kind, string EsField, int? DocTypeId,
+    string? Operator = null, string? CompareValue = null, bool IsArray = false);
 
 /// <summary>One row of AccessRule_Activity.</summary>
 public sealed record RuleCondition(int ActivityId, ConditionType Type);
@@ -91,6 +96,19 @@ public sealed class RuleValidator
             foreach (var field in RequiredFields(attribute))
                 if (!_fields.Contains(field))
                     Add($"Word '{word}' points to '{field}', which is not in the search index mapping.");
+
+            // Session 12: a Tree word needs a grant table, so users can be granted nodes of it.
+            if (attribute.Kind == RuleAttributeKind.Tree && AccessTrees.TreeOf(attribute) is null)
+                Add($"Tree word '{word}' has no grant table (known trees: category, organisation, region).");
+
+            // Session 12, decision c: a list only works with == (in the list) and != (not in the list).
+            if (attribute.Kind == RuleAttributeKind.FixedValue && attribute.IsArray)
+            {
+                if (attribute.Operator is not ("==" or "!="))
+                    Add($"Word '{word}': a list value only works with == or !=, not '{attribute.Operator}'.");
+                if (!FixedValues.IsJsonArray(attribute.CompareValue))
+                    Add($"Word '{word}': IsArray = 1 but the value is not a JSON list, e.g. [1, 2, 3].");
+            }
         }
     }
 }

@@ -4,53 +4,14 @@ namespace Core.Tests;
 
 public class RuleValidatorTests
 {
-    // The 5 seeded words (007_reference_data.sql, block 9).
-    private static readonly RuleAttributeInfo[] Seeded =
-    {
-        new("Creator",      RuleAttributeKind.UserRef, "document.creatorId",       null),
-        new("Stakeholder",  RuleAttributeKind.UserRef, "document.stakeholders.id", null),
-        new("Category",     RuleAttributeKind.Tree,    "document.category",        null),
-        new("Organisation", RuleAttributeKind.Tree,    "document.organisation",    null),
-        new("Region",       RuleAttributeKind.Tree,    "document.region",          null),
-    };
-
-    // The real mapping file, so the seeded words are checked against what is really indexed.
-    private static readonly MappingFields Fields =
-        MappingFields.FromFile(RepoFiles.Get("es", "tenant-template", "index_v1.json"));
+    private static readonly MappingFields Fields = TestData.Fields;
+    private const int PO = TestData.PO, Contract = TestData.Contract;
 
     private static RuleValidator Validator(params RuleAttributeInfo[] extra) =>
-        new(Seeded.Concat(extra), Fields);
+        new(TestData.Seeded.Concat(extra), Fields);
 
-    private const int PO = 2, Contract = 5;
-
-    // The 3 seeded rules of one type (007 blocks 10-11): Full / Admin AnyOf + Restricted NoneOf, Semi, default.
-    private static List<AccessRuleInfo> SeededRules(int docTypeId, string rule1)
-    {
-        int Activity(int level) => docTypeId * 1000 + level;     // 1 Full, 2 Semi, 3 Admin, 4 Restricted
-        int id = docTypeId * 10;
-        return new List<AccessRuleInfo>
-        {
-            new(id + 1, docTypeId, 1, false, rule1, new List<RuleCondition>
-            {
-                new(Activity(1), ConditionType.AnyOf),
-                new(Activity(3), ConditionType.AnyOf),
-                new(Activity(4), ConditionType.NoneOf),
-            }),
-            new(id + 2, docTypeId, 2, false, "Creator | Stakeholder", new List<RuleCondition>
-            {
-                new(Activity(2), ConditionType.AnyOf),
-            }),
-            new(id + 3, docTypeId, 3, true, "Creator", new List<RuleCondition>()),
-        };
-    }
-
-    private static List<AccessRuleInfo> AllSeededRules() =>
-        SeededRules(1, "Creator | Stakeholder | Organisation")
-            .Concat(SeededRules(2, "Creator | Stakeholder | (Category & Organisation)"))
-            .Concat(SeededRules(3, "Creator | Stakeholder | Organisation"))
-            .Concat(SeededRules(4, "Creator | Stakeholder | Organisation"))
-            .Concat(SeededRules(5, "Creator | Stakeholder | (Category & Organisation & Region)"))
-            .ToList();
+    private static List<AccessRuleInfo> SeededRules(int docTypeId, string rule1) => TestData.SeededRules(docTypeId, rule1);
+    private static List<AccessRuleInfo> AllSeededRules() => TestData.AllSeededRules();
 
     [Fact]
     public void Seeded_rules_for_all_five_types_are_valid()
@@ -140,8 +101,9 @@ public class RuleValidatorTests
         var rules = SeededRules(PO, "Organisation & Supplier");
 
         var errors = Validator(notATree).Validate(rules);
-        Assert.Equal(2, errors.Count);   // pathIds and mapped.id both missing
-        Assert.All(errors, e => Assert.Contains("document.supplier.", e.Message));
+        Assert.Equal(3, errors.Count);   // pathIds missing, mapped.id missing, no grant table (session 12)
+        Assert.Equal(2, errors.Count(e => e.Message.Contains("document.supplier.")));
+        Assert.Contains(errors, e => e.Message.Contains("no grant table"));
     }
 
     [Fact]
@@ -153,5 +115,25 @@ public class RuleValidatorTests
 
         var blocked = RuleValidator.BlockedDocTypes(Validator().Validate(rules));
         Assert.Equal(new[] { PO }, blocked.ToArray());
+    }
+
+    [Fact]
+    public void A_list_value_with_greater_than_is_an_error()
+    {
+        var bad = new RuleAttributeInfo("BigTypes", RuleAttributeKind.FixedValue, "document.subTypeId", null, ">", "[1, 2]", true);
+        var rules = SeededRules(PO, "Organisation & BigTypes");
+
+        var error = Assert.Single(Validator(bad).Validate(rules));
+        Assert.Contains("only works with == or !=", error.Message);
+    }
+
+    [Fact]
+    public void IsArray_with_a_value_that_is_not_a_list_is_an_error()
+    {
+        var bad = new RuleAttributeInfo("SomeTypes", RuleAttributeKind.FixedValue, "document.subTypeId", null, "==", "2", true);
+        var rules = SeededRules(PO, "Organisation & SomeTypes");
+
+        var error = Assert.Single(Validator(bad).Validate(rules));
+        Assert.Contains("not a JSON list", error.Message);
     }
 }

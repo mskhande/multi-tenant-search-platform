@@ -27,6 +27,18 @@ public sealed class MemoryTreePaths : ITreePaths
         return nodeIds.ToDictionary(id => id, id => PathOf(parents, id, tree));
     }
 
+    public async Task<IReadOnlyDictionary<int, int[]>> GetKnownPathsAsync(ITenantSession session, TreeKind tree, IReadOnlyCollection<int> nodeIds)
+    {
+        if (nodeIds.Count == 0) return new Dictionary<int, int[]>();
+
+        var key = (session.TenantId, tree);
+        if (!_parents.TryGetValue(key, out var parents) || !KnowsAll(parents, nodeIds))
+            parents = await LoadAsync(session, key, nodeIds);   // reload once, same as GetPathsAsync
+
+        return nodeIds.Where(id => IsKnown(parents, id)).Distinct()
+                      .ToDictionary(id => id, id => PathOf(parents, id, tree));
+    }
+
     private async Task<int[]> LoadAsync(ITenantSession session, (int TenantId, TreeKind Tree) key, IReadOnlyCollection<int> nodeIds)
     {
         await _loadLock.WaitAsync();

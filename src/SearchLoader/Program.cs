@@ -5,6 +5,9 @@ using SearchLoader;
 
 // dotnet run --project src/SearchLoader -- show Tenant_Acme 30223   prints one search document
 // dotnet run --project src/SearchLoader -- load Tenant_Acme         builds the tenant's whole index from SQL
+// dotnet run --project src/SearchLoader -- rules Tenant_Acme        checks the rule configuration (exit 1 on errors)
+// dotnet run --project src/SearchLoader -- access Tenant_Acme 10000000003 [purchaseOrder]
+//                                                                    rule, filter and count per document type for one user
 
 try
 {
@@ -16,8 +19,15 @@ try
         case ["load", var databaseName]:
             await BulkLoad.RunAsync(await TenantResolver.FindAsync(databaseName));
             return 0;
+        case ["rules", var databaseName]:
+            return await AccessCommands.CheckRulesAsync(await TenantResolver.FindAsync(databaseName));
+        case ["access", var databaseName, var userText, .. var rest] when long.TryParse(userText, out var globalUserId) && rest.Length <= 1:
+            await AccessCommands.ShowAccessAsync(await TenantResolver.FindAsync(databaseName), globalUserId, rest.Length == 1 ? rest[0] : null);
+            return 0;
         default:
-            throw new ArgumentException("Usage: show <tenant database> <document ID>   or   load <tenant database>");
+            throw new ArgumentException(
+                "Usage: show <tenant database> <document ID> | load <tenant database> | rules <tenant database> | " +
+                "access <tenant database> <GlobalUserId> [documentTypeKey]");
     }
 }
 catch (Exception ex)
