@@ -1,7 +1,7 @@
 # ADR-004: Search Index and Global Search
 
 - **Status:** Accepted
-- **Date:** 2026-12-10 (split out of ADR-002 and ADR-003; decisions from the ES mapping session); 2026-12-11 (example values, node moves); 2026-12-12 (tree shape contract); 2026-12-17 (document builder, ownership of read procedures, bulk load)
+- **Date:** 2026-12-10 (split out of ADR-002 and ADR-003; decisions from the ES mapping session); 2026-12-11 (example values, node moves); 2026-12-12 (tree shape contract); 2026-12-17 (document builder, ownership of read procedures, bulk load); 2026-12-24 (search API)
 - **Decider:** Manas Khande
 
 ## Context
@@ -252,6 +252,25 @@ SearchFieldBoost        (tenant DB)
   `007_reference_data.sql` inserts the 13 rows). The database rejects wildcards and spaces in
   `FieldKey` (CHECK).
 
+### Search API (2026-12-24)
+
+`POST /api/search` serves lists and global search with one Elasticsearch call; `GET /api/documents/{id}/access`
+is the document-open check (ADR-003). `SearchQueryBuilder` is the only code that builds these queries, and it
+cannot be called without the user's access results.
+
+- **One combined access filter:** (type 1 AND its rule) OR (type 2 AND its rule) ... Each rule is tied to its own
+  document type, so a PO rule can never let an invoice through. A blocked type is left out and returned with
+  `available: false` and no count.
+- **Chosen document types go in `post_filter`**, after counting, so the other types keep their counts when the
+  user opens one type. Access and field filters stay in `query.bool.filter`, so counts respect them.
+- **All words must match** (`operator: and`). With "or", a full code such as `PO-2026-000041` would match every
+  document containing "PO" or "2026".
+- **Filters are an allow-list:** type, status, supplier, creator, creation date, amount. An unknown field or an
+  empty list is an error (400), never ignored: a misspelled filter must not return more.
+- **Sorting:** relevance with text, newest modified without; the document ID breaks ties. More sort options: open.
+- **Paging:** 25 per page, at most 100, only the first 10,000 results.
+- **Partial results are refused:** if Elasticsearch cannot answer completely, the API returns 503.
+
 ### Building the search document (2026-12-17)
 
 One builder (`Core/Search/SearchDocBuilder`) turns SQL data into search documents. The bulk load uses
@@ -301,7 +320,7 @@ Category tree: 8.5 IDs per document, against 523 if descendants were stored (62 
 in the index (8,481,077) equals an independent SQL calculation.
 
 **Open points**
-- Plain word matching: "laptop" does not find "Laptops". Stemming is decided with the search API.
+- Plain word matching: "laptop" does not find "Laptops". Stemming needs a new index (Phase 2 or later).
 - `_update_by_query` (name-change rule) raises the document version by itself, which can collide with
   `RowVersion`. Decide with the live-sync design; alternative: rebuild the affected documents.
 

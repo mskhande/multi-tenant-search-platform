@@ -1,10 +1,10 @@
 # Multi-Tenant Search & Access Control Platform
 
-**Status: Phase 1 of 3, in progress (target end of December 2026).** Built in public. This page says plainly what exists today and what is planned. No number is claimed before it is measured.
+**Status: Phase 1 of 3 is built; Phase 2 (live sync) is next.** Built in public. This page says plainly what exists today and what is planned. No number is claimed before it is measured.
 
 Search for business documents across many client companies (tenants), where every result, count and "can I open this?" check is filtered by who the user is and what they may see. The domain is procure-to-pay (P2P): requisitions, purchase orders, goods receipts, invoices and contracts.
 
-**In one line:** SQL Server per tenant → Elasticsearch index per tenant, with RBAC + ABAC access rules compiled into Elasticsearch filters and checked against planted test data with exact expected counts (automated leak suite next).
+**In one line:** SQL Server per tenant → Elasticsearch index per tenant, with RBAC + ABAC access rules compiled into Elasticsearch filters and checked by automated leak tests: every planted test user must get exactly the expected documents.
 
 ![Target architecture](docs/architecture.png)
 
@@ -16,7 +16,7 @@ Search for business documents across many client companies (tenants), where ever
 - **Access rules compiled to Elasticsearch.** Rules such as `Creator | Stakeholder | (Category & Organisation)` are parsed and turned into one Elasticsearch filter. One compiler, used everywhere; rules never run in SQL.
 - **Up-and-down visibility on large trees.** Category, organisation and region trees (a 65,000-node category tree in the test data). Documents store their ancestors, never descendants, so the filter does not grow with the tree: 8.5 category IDs per document instead of 523 (measured on 1 million documents).
 - **Strict tenant isolation.** One SQL Server database and one Elasticsearch index per tenant. The login token carries identity only (tenant and user), never permissions.
-- **Proof before claims.** Planted documents and test users have exact expected counts, known by construction, so a wrong result shows up as a number mismatch. The rule engine matches every count checked so far (12 of 14 test-user checks); the automated leak suite comes next.
+- **Proof before claims.** Planted documents and test users have exact expected counts, known by construction, so a wrong result shows up as a number mismatch. 48 leak tests compare the API's answers with them: document IDs, counts and the document-open check.
 
 ## What exists today
 
@@ -30,13 +30,14 @@ Search for business documents across many client companies (tenants), where ever
 | PASS/FAIL SQL check scripts: 67 tenant checks + 8 TenantConfig checks | ✅ All passing |
 | **Data generator** (C# + Bogus, fixed seed, `SqlBulkCopy`, safety checks, `--reset`) | ✅ Built: masters, contracts, P2P chains, planted test data |
 | Post-load data checks run by the generator: 10 | ✅ All passing |
-| Planted leak-test data (`ZZ-Test` branch, 14 test users, 188 documents) | ✅ Loaded; the leak tests that use it come with the search API |
+| Planted leak-test data (`ZZ-Test` branch, 14 test users, 188 documents) | ✅ Loaded |
 | Elasticsearch mapping (`es/tenant-template/index_v1.json`, 132 fields, strict) | ✅ Loaded for both tenants |
 | Search document builder: one common read procedure + one per document type, one class per type | ✅ Built |
 | Bulk loader: versioned index, count check per type, atomic alias switch | ✅ Built |
 | **Rule engine**: parser, rule check, rule picker, Elasticsearch compiler | ✅ Built; planted test users get their exact expected counts |
-| Unit tests (xUnit): 54 | ✅ All passing |
-| Search API, leak test suite | ⏳ Planned (Phase 1) |
+| **Search API**: search with counts per document type, filters, document-open check (200 / 403 / 401), dev-only login | ✅ Built |
+| **Leak test suite** (`tests/SecurityTests`): 48 tests through the real API, SQL Server and Elasticsearch | ✅ All passing |
+| Unit + API tests (xUnit, no servers needed): 97 | ✅ All passing |
 | Architecture decisions (ADR-001 to ADR-004) and test-data specification | ✅ Written |
 
 ## Measured so far
@@ -48,19 +49,19 @@ Search for business documents across many client companies (tenants), where ever
 | Repeatability | Same seed → identical data after `--reset` |
 | Elasticsearch bulk load (`Tenant_Acme`) | 1,000,191 documents in 3 min 57 s, 2.2 GB, all counts equal to SQL |
 | Category IDs stored per document | 8.5 (ancestors) vs 523 (descendants, the rejected design) |
-| Access rules on planted test users | 12 checks with the `access` command (11 Acme users + the Globex twin, which is denied in Acme), all equal to the expected counts (e.g. branch buyer: 55 POs + 6 invoices) |
-| Search latency, sync lag, automated leak tests | Not measured yet (Phase 1–2) |
+| Leak tests on 1 million documents | 48 of 48 pass: exact document IDs for 10 planted users, both admins equal to SQL totals, inactive users and the other tenant denied |
+| Search latency, sync lag | Not measured yet (Phase 2) |
 
 ## Roadmap
 
-**Phase 1: core (target end of December 2026)**
+**Phase 1: core (built December 2026)**
 - [x] Tenant schema, reference data, two tenants, SQL checks
 - [x] Data generator: trees, users, suppliers, items, contracts, P2P chains
 - [x] Planted leak-test data, 1M-document showcase run
 - [x] Elasticsearch index, aliases and first bulk load
 - [x] Rule engine: parser + rule check + Elasticsearch compiler
-- [ ] Search API, global search with per-type counts, document-open check
-- [ ] Leak test suite
+- [x] Search API, global search with per-type counts, document-open check
+- [x] Leak test suite
 
 **Phase 2: sync and operations (target end of January 2027)**
 - Change-data capture: SQL Server CDC → Debezium → Redpanda → .NET indexer, using `ROWVERSION` as the Elasticsearch version
@@ -89,7 +90,7 @@ Search for business documents across many client companies (tenants), where ever
 
 Requirements: Docker Desktop, .NET 10 SDK, and a SQL client (VS Code with the "SQL Server (mssql)" extension, or SSMS).
 
-1. Copy `.env.example` to `.env` and set your own local password.
+1. Copy `.env.example` to `.env` and set your own local password and token signing key (`API_JWT_KEY`).
 2. Start the containers: `docker compose up -d`
 3. Connect to `localhost,1433` and run, in order:
    - `sql/tenantconfig/` scripts (000–003; 000 creates the database), then `sql/tenantconfig/tests/`
@@ -116,7 +117,13 @@ Requirements: Docker Desktop, .NET 10 SDK, and a SQL client (VS Code with the "S
    `rules` checks the tenant's rule configuration (exit code 1 on any error). `access` prints, per
    document type, the rule the user gets, how many documents the filter lets through, and (for one
    type) the filter itself. `10000000003` is the planted branch buyer: 55 POs + 6 invoices.
-7. Unit tests: `dotnet test MultiTenantSearch.slnx`
+7. Start the search API, then send the requests in `src/Api/search.http` (Visual Studio or the VS Code REST Client):
+   ```
+   dotnet run --project src/Api
+   ```
+   Log in as a planted user (no password, Development only), search, and open a visible and a hidden document.
+8. Unit and API tests (no servers needed): `dotnet test MultiTenantSearch.slnx`
+9. Leak tests (need both tenants loaded, see steps 3-5): `dotnet test tests/SecurityTests`
 
 All credentials in this repository are local dummies. Never commit a real `.env`.
 
@@ -130,11 +137,14 @@ sql/tenant-template/  Tenant schema 001–007 + PASS/FAIL checks (tests/)
 sql/tenants/          Per-tenant database creation
 sql/tenant-template/search/  Read procedures for search, one file per owning team
 sql/dev/              Read-only queries to explore generated data
+src/Api/              Search API (ASP.NET Core) + search.http demo requests
 src/DataGenerator/    C# fake-data generator
-src/Core/             Search document builder (one class per document type), rule engine
+src/Core/             Search document builder (one class per document type), rule engine, query builder
 src/Infrastructure/   SQL Server and Elasticsearch access
 src/SearchLoader/     Bulk load from SQL into Elasticsearch, rule check, access proof
 tests/Core.Tests/     Unit tests (xUnit)
+tests/Api.Tests/      API tests with SQL and Elasticsearch replaced
+tests/SecurityTests/  Leak tests on the real servers
 ```
 
 ## Tech stack

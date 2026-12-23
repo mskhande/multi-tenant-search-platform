@@ -227,7 +227,7 @@ Expression -> parse -> syntax tree -> Elasticsearch bool filter
   user's grants and GlobalUserId fill in the values.
 - **Search and lists:** access filter attached to every query.
 - **Opening a document:** access check API runs `ids = [documentId]` + access filter in ES.
-  Found -> allowed; not found -> 403. Endpoint: `GET /api/documents/{documentId}/access`
+  Found -> allowed; not found -> 403. A document that does not exist gives the same 403, so IDs cannot be probed. Endpoint: `GET /api/documents/{documentId}/access`
   (200 / 403, 401 for an inactive user or bad token). The leak tests call it for every test
   user; the Phase 3 UI calls the same endpoint when a document is opened.
 - **Right after creation:** the access check is skipped for the creator (the document may not
@@ -397,7 +397,14 @@ using the seeded rules, the real mapping file and the planted test users.
 **Proof command:** `SearchLoader access <tenant> <GlobalUserId> [type]` prints the chosen rule,
 the filter and the count per document type. On Dec 23 it returned the expected count in 12
 checks (11 planted Acme users + the Globex twin) (e.g. branch buyer 55 POs + 6 invoices, Mumbai user 14 contracts, inactive user
-and Globex twin denied). The automated leak tests (IDs, not only counts) come in session 15.
+and Globex twin denied).
+
+**Leak tests** (`tests/SecurityTests`, Dec 24): 48 tests log in as the planted users and call the real API on
+the real servers. They compare exact document IDs, counts per type and the document-open check (one document
+from every planted group), search for the exact code of hidden documents (no result **and** no count), compare
+both admins with fresh SQL totals, and check inactive users (401 even with a valid token) and the Globex twin.
+Expected results are copied from `docs/test-data.md`, never calculated from the rules. If a server is off, the
+tests fail; they are never skipped.
 
 ## Future Work
 - "Why can I see this?" explanation per search result (which part of the rule matched).

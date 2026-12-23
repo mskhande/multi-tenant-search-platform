@@ -11,8 +11,7 @@
 **Goal:** Open-source project showing the design of multi-tenant search,
 data sync and data access control in a SaaS setting.
 **Domain:** Procure-to-Pay (P2P): Requisition, Purchase Order, Goods Receipt, Invoice, Contract.
-**Timeline:** ~3 hours/day, 4 days/week. Phase 1: 3 sessions left (13–15, as of Dec 23), target
-**~Dec 28–31**. Phase 2 core: ~15–18 sessions, target **Jan 31, 2027**. February onwards: Phase 2
+**Timeline:** ~3 hours/day, 4 days/week. Phase 1 built Dec 24, 2026 (small open points in section 7). Phase 2 core: ~15–18 sessions, target **Jan 31, 2027**. February onwards: Phase 2
 leftovers + Phase 3 (UI ~1 week, agent ~1–2 weeks).
 
 ## 2. Tech Stack (decided — do not change without updating this file)
@@ -218,8 +217,9 @@ Client → .NET Web API ──(writes)──> Tenant DB (one per tenant)
   /SearchLoader     Bulk load SQL → Elasticsearch (`load`, `show`) + rule check (`rules`) + access proof (`access`)
   /Ui               Blazor demo UI (Phase 3)
 /tests
-  /Core.Tests       Unit tests, xUnit (since Dec 23): rule parser, rule check, rule picking, compiler
-  /SecurityTests    Leak tests, touch-rule test
+  /Core.Tests       Unit tests, xUnit (since Dec 23): rule parser, rule check, rule picking, compiler, query builder
+  /Api.Tests        API over HTTP with SQL and ES replaced: status codes, tokens, access filter always sent
+  /SecurityTests    Leak tests on the real servers (own command); touch-rule test later
 /load-tests         k6 scripts
 /docker             docker-compose.yml, init scripts
 /es
@@ -321,12 +321,12 @@ Client → .NET Web API ──(writes)──> Tenant DB (one per tenant)
 - [x] Rule engine (Dec 23): parser, rule check (blocks a broken document type), rule picker,
       ES compiler; rules cached per tenant in memory; planted users match their expected counts
       through `SearchLoader access`; 54 unit tests
-- [ ] Search API (keyword, filters, aggregations, access filter) + document-open access check
+- [x] Search API (Dec 23: keyword, filters, counts per type, access filter) + document-open access check
       (`GET /api/documents/{documentId}/access` → 200 / 403 / 401; no UI in Phase 1)
-- [ ] Dev-only login endpoint (email → token for that user; Development environment only)
-- [ ] Demo without UI: `.http` file in the repo + Postman collection (log in as test users,
+- [x] Dev-only login endpoint (email → token for that user; Development environment only)
+- [ ] Demo without UI: `.http` file (done, `src/Api/search.http`); still open: Postman collection (log in as test users,
       open planted documents) + Scalar/OpenAPI page
-- [ ] Leak test suite
+- [x] Leak test suite (Dec 24: `tests/SecurityTests`, 48 tests, exact document IDs, own command, needs Docker)
 
 **Session plan (alternate creative / routine; target Phase 1 ≈ Christmas):**
 1. ✅ 003_users_access  2. ✅ 004 + 005  3. ✅ ES mapping design  4. ✅ Data generator design
@@ -339,8 +339,10 @@ Client → .NET Web API ──(writes)──> Tenant DB (one per tenant)
 10. ✅ ES index + aliases + first bulk load, shared search-document builder (Dec 17)
 11. ✅ Rule engine 1 (Dec 23): decisions + parser + rule check + first unit tests
 12. ✅ Rule engine 2 (Dec 23): rule picker + ES compiler + `rules` / `access` commands; 12 checks exact (11 Acme users + Globex twin)
-→ NEXT: 13–14. Search API + global search + document-open check + dev login + `.http` demo
-15. Leak test suite → Phase 1 done
+13–14. ✅ Search API + global search + document-open check + dev login + `.http` demo (Dec 23)
+15. ✅ Leak test suite (Dec 24): 48 of 48 on Acme 1M + Globex → Phase 1 built
+→ NEXT: code review (rules, API, loader); move access queries to stored procedures (leak tests prove nothing
+changed); then Phase 2. Open from 13–14: sorting options, Scalar page, Postman, query catalogue, linked documents.
 Credential encryption + ops tool → February (decided Dec 12).
 Protect sessions 10–15 (the core proof). If slipping further, trim generator realism first.
 Parked: stemming ("laptop" does not find "Laptops") + query catalogue as the first step of the search API design (sessions 13–14).
@@ -350,7 +352,7 @@ Parked (Dec 19, Phase 2): ops tool to clear the DAC cache per tenant or per user
 audited, separate ops credential). Role changes save activities + grants in one transaction.
 Parked (Dec 23): "exists" operator for FixedValue words; custom-rule experiments in `Tenant_Globex`; per-user
 access cache only together with CDC invalidation (Phase 2); global search shows a blocked type as "temporarily
-unavailable" with no count (sessions 13–14); admin counts (#1, #14) need fresh SQL totals (session 15).
+unavailable" with no count (built Dec 23).
 Machine: Windows, 16 GB RAM, ~500 GB free. SQL Server: max memory 4 GB inside a 5 GB container.
 Docker total ~10 GB (`.wslconfig`): SQL 5 + ES 2 + Kibana 1. Backups: `C:\dev\backups`. Never `docker compose down -v` (deletes data).
 
@@ -433,12 +435,13 @@ options in the search API (sortable fields, default sort, relevance vs date; wit
 | Search latency (p95) | |
 | Throughput (req/s) | |
 | Reindex time (full, per tenant) | |
-| Leak tests passing | |
+| Leak tests passing | 48 of 48 (Dec 24, Acme 1M + Globex 10k) |
 | Consistency checker mismatches | |
 
 ## 9. Session Log (newest first)
 | Date | What was done | Next step | Open issues |
 |---|---|---|---|
+| 2026-12-24 | Sessions 13–15: search API + leak tests. Decisions: one combined access filter, each rule tied to its document type; chosen types in `post_filter` so other counts stay; all words must match; unknown field or empty list = 400; missing document = same 403 as a hidden one; ES incomplete = 503; inline SQL with Dapper for now. Built: `src/Api`, `SearchQueryBuilder`, `CallerAccess`, `tests/Api.Tests` (97 tests without servers), `tests/SecurityTests` (48 leak tests, exact IDs, admins against SQL totals; not built with the solution because they need Docker). First run 47 of 48: a test assumed one hit for PO-2026-900001, but an allowed invoice with the same number and sub-type "Non-PO" also matches; test corrected, no leak. Final: 48 of 48. | Code review; access queries to stored procedures; Phase 2 (CDC) | Sorting options; stemming; query catalogue; linked documents; Scalar + Postman |
 | 2026-12-23 | Sessions 11 + 12: rule engine. Decisions: `&` and `\|` mixed only with brackets; missing grant = explicit `match_none` for that part, OR always with `minimum_should_match: 1`, access clause always in `bool.filter`; `!=` plain (missing field shown, rule fields kept indexed by the rule configuration team; "exists" parked); non-default rule needs AnyOf, default rule has no conditions; unknown word, word of another type, field not in the mapping = errors; rules checked on what is in the DB (rule check before release + at load), any error blocks that document type for the tenant (global search: "temporarily unavailable", no count); NoneOf falls through to the next rule; grant ancestors from the in-memory tree parents (unknown grant node = that grant ignored); FixedValue list only with `==` / `!=`; compiler returns a JSON object; tenant-level rules cache only in Phase 1, users read fresh (2 tenant queries + TenantConfig login check). Built: `Core/Rules` (parser, validator, picker, compiler), `AccessReader` + `AccessService`, `SearchLoader rules` / `access`, `tests/Core.Tests` (54 tests, first unit tests in the repo). Rule check OK for Acme and Globex. Proof: branch buyer 55 POs + 6 invoices, mixed-level 68, Mumbai 14 contracts, missing-grant 4, restricted 6, semi 17, no-activity 3, area admin 147, multi-activity 55, PO-only 55 + 2 invoices, inactive and Globex twin denied: all equal to test-data.md. | Sessions 13–14: search API + global search + document-open check + dev login | Admin counts (#1, #14) and ID comparison in the leak tests (s15) |
 | 2026-12-19 | Design discussion, no code change. Parked: DocTypeId 900–999 for non-document entities (e.g. Supplier access control, never in global search); ops tool to clear the DAC cache per tenant / user (CDC stays the main invalidation; app call + TTL as extra layers). Confirmed: either order of a role change is safe (missing grant = `match_none` for that branch only; unused grants never read), but save it as one change. Kept as is: suppliers without trees and item UoM realism (master-data quality, not this project's job). | Session 11: rule engine decisions + parser | Rename `l4Combos` → `L4Combos` (pending) |
 | 2026-12-17 | Session 10. Solution `MultiTenantSearch.slnx` (Core, Infrastructure, SearchLoader + DataGenerator, .NET 10). Decisions: builder reads set-based through procedures, one per owning product team + one common (Core Platform + Search; changes only if they help more than one type); the platform makes both calls, teams return supplier / sub-type / links in a fixed format; strategy pattern with a lookup list; types without access fields never enter the index (users, pending tasks = own index + API; suppliers can join with their own people and trees); tree parents in memory, names from SQL, Redis possible later behind `ITreePaths`; failed load = start again. Bulk loader: next version, 1,000 x 4 parallel, counts per type, atomic alias switch. Results: Globex 10,000 in 5.6 s, Acme 1,000,191 in 3 min 57 s (2.2 GB), strict mapping accepted every document. `pathIds` total 8,481,077 = independent SQL result; 62x fewer IDs than descendants. Hand-written access filter for the branch buyer returned exactly 55 POs (design check, not yet the leak tests). | Sessions 11–12: rule engine (parser + ES compiler) | Stemming (s13–14); `_update_by_query` vs RowVersion (Phase 2) |
