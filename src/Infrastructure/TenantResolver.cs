@@ -40,4 +40,18 @@ public static class TenantResolver
             throw new InvalidOperationException($"Tenant '{databaseName}' is not active.");
         return tenant;
     }
+
+    /// <summary>For requests: the tenant comes from the caller's token. Null = unknown or not active.</summary>
+    public static async Task<Tenant?> FindActiveAsync(int tenantId)
+    {
+        await using var connection = new SqlConnection(DbConnections.TenantConfig);
+        return await connection.QuerySingleOrDefaultAsync<Tenant>(
+            """
+            SELECT t.TenantId, t.DatabaseName, t.SearchIndexAlias, t.Status, c.Endpoint AS SearchEndpoint
+            FROM dbo.Tenant t
+            JOIN dbo.SearchCluster c ON c.ClusterId = t.SearchClusterId
+            WHERE t.TenantId = @tenantId AND t.Status = @Active;
+            """,
+            new { tenantId, Active });
+    }
 }

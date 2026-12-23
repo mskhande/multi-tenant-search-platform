@@ -12,7 +12,7 @@ public static class DbConnections
     private const string User = "sa";
     private const string PasswordKey = "MSSQL_SA_PASSWORD";
 
-    private static readonly Lazy<string> Password = new(LoadPassword);
+    private static readonly Lazy<string> Password = new(() => Setting(PasswordKey));
 
     public static string Master => Build("master");
     public static string TenantConfig => Build("TenantConfig");
@@ -31,9 +31,10 @@ public static class DbConnections
         ApplicationName = AppDomain.CurrentDomain.FriendlyName   // DataGenerator, SearchLoader, ...
     }.ConnectionString;
 
-    private static string LoadPassword()
+    /// <summary>A local secret: environment variable first, then the repo's .env. Missing = stop.</summary>
+    public static string Setting(string key)
     {
-        var fromEnvironment = Environment.GetEnvironmentVariable(PasswordKey);
+        var fromEnvironment = Environment.GetEnvironmentVariable(key);
         if (!string.IsNullOrEmpty(fromEnvironment))
             return fromEnvironment;
 
@@ -44,10 +45,10 @@ public static class DbConnections
         foreach (var line in File.ReadAllLines(envFile))
         {
             var trimmed = line.Trim();
-            if (trimmed.StartsWith(PasswordKey + "="))
-                return trimmed[(PasswordKey.Length + 1)..].Trim().Trim('"');
+            if (trimmed.StartsWith(key + "="))
+                return trimmed[(key.Length + 1)..].Trim().Trim('"');
         }
-        throw new InvalidOperationException($"{PasswordKey} not found in {envFile}");
+        throw new InvalidOperationException($"{key} not found in {envFile}");
     }
 
     private static string FindRepoRoot()

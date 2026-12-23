@@ -1,0 +1,44 @@
+@host = http://localhost:5080
+
+### 1. Log in as the planted branch buyer (change the email to try another user below)
+# @name login
+POST {{host}}/dev/login
+Content-Type: application/json
+
+{ "email": "zz.branch.buyer@acme.test" }
+
+### 2. Everything this user may see. Compare documentTypes[].count with docs/test-data.md section 7:
+#   zz.branch.buyer      55 POs + 6 invoices       zz.area.admin      147 POs
+#   zz.mixed.level       68 POs                    zz.multi.activity   55 POs
+#   zz.po.only           55 POs + 2 invoices       zz.semi.user        17 POs
+#   zz.mumbai.user       14 contracts              zz.restricted.buyer  6 POs
+#   zz.missing.grant      4 POs                    zz.no.activity       3 POs
+#   zz.inactive.user     401 at login
+#   zz.twin@globex.test  Globex documents only
+POST {{host}}/api/search
+Authorization: Bearer {{login.response.body.$.token}}
+Content-Type: application/json
+
+{ }
+
+### 3. Text + filters (the other types keep their counts)
+POST {{host}}/api/search
+Authorization: Bearer {{login.response.body.$.token}}
+Content-Type: application/json
+
+{ "text": "ZZ Test Supplier", "docTypeIds": [2], "createdFrom": "2026-06-01", "createdTo": "2026-06-01", "pageSize": 10 }
+
+### 4. Open a document: take a documentId from step 2 -> 200
+GET {{host}}/api/documents/1/access
+Authorization: Bearer {{login.response.body.$.token}}
+
+### 5. A document that does not exist (or is hidden) -> 403
+GET {{host}}/api/documents/999999999/access
+Authorization: Bearer {{login.response.body.$.token}}
+
+### 6. Unknown field -> 400
+POST {{host}}/api/search
+Authorization: Bearer {{login.response.body.$.token}}
+Content-Type: application/json
+
+{ "skipAccess": true }
