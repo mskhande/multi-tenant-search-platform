@@ -9,5 +9,8 @@
   <Folder Name="/tests/">
     <Project Path="tests/Api.Tests/Api.Tests.csproj" />
     <Project Path="tests/Core.Tests/Core.Tests.csproj" />
+    <Project Path="tests/SecurityTests/SecurityTests.csproj">
+      <Build Project="false" />
+    </Project>
   </Folder>
 </Solution>
