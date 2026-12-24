@@ -1,27 +1,19 @@
-using System.Collections.Concurrent;
 using Core.Rules;
 using Core.Search;
 
 namespace Infrastructure;
 
 /// <summary>
-/// Builds a user's access filters. Rules are cached per tenant (parsed + validated, 60 min);
-/// the user's own data is read fresh every time (no user cache before CDC invalidation, Phase 2).
-/// Phase 1: in memory. Redis later can replace the cache without changing the rule engine.
+/// Builds a user's access filters. The tenant's rules come from the shared cache (a copy of the SQL rows,
+/// 1 minute until CDC invalidation) and are parsed and checked here; the user's own data is read fresh
+/// every time, so removed access stops with the next request.
 /// </summary>
-public sealed class AccessService(ITreePaths treePaths, MappingFields fields)
+public sealed class AccessService(ITreePaths treePaths, MappingFields fields, ITenantCache cache)
 {
-    private static readonly TimeSpan RulesLifetime = TimeSpan.FromMinutes(60);
-    private readonly ConcurrentDictionary<int, (TenantRules Rules, DateTime LoadedAtUtc)> _rules = new();
-
     public async Task<TenantRules> GetRulesAsync(ITenantSession session)
     {
-        if (_rules.TryGetValue(session.TenantId, out var cached) && DateTime.UtcNow - cached.LoadedAtUtc < RulesLifetime)
-            return cached.Rules;
-
-        var rules = await AccessReader.ReadRulesAsync(session, fields);
-        _rules[session.TenantId] = (rules, DateTime.UtcNow);
-        return rules;
+        var config = await cache.GetOrLoadAsync("rules", session.TenantId, () => AccessReader.ReadRuleConfigAsync(session));
+        return config.Build(fields);
     }
 
     public async Task<(UserAccess User, IReadOnlyList<AccessResult> Results)> ForUserAsync(

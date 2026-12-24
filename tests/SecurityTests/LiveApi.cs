@@ -14,7 +14,7 @@ public sealed record Found(long Total, IReadOnlyDictionary<int, long?> Counts, I
 
 /// <summary>
 /// The real API (started inside the test process) on the real SQL Server and Elasticsearch. Nothing is
-/// replaced and nothing is written. If either server is off, every test fails: a leak test never skips.
+/// replaced and nothing is written to SQL Server or Elasticsearch. If either server is off, every test fails: a leak test never skips.
 /// </summary>
 public class LiveApi : IAsyncLifetime
 {

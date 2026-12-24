@@ -1,5 +1,7 @@
 using System.Net;
 using System.Text.Json.Nodes;
+using Infrastructure;
+using StackExchange.Redis;
 using static SecurityTests.Expected;
 
 namespace SecurityTests;
@@ -149,6 +151,29 @@ public sealed class LeakTests(LiveApi api) : IClassFixture<LiveApi>
         // Document IDs start at 1 in every tenant, so use an Acme ID that Globex does not have.
         Assert.DoesNotContain(api.Sql.HighestAcmeId, api.Sql.GlobexCodes.Keys);
         Assert.Equal(HttpStatusCode.Forbidden, await api.OpenAsync(token, api.Sql.HighestAcmeId));
+    }
+
+    /// <summary>Writes only to Redis (copies of SQL data that live for 1 minute anyway).</summary>
+    [Fact]
+    public async Task Broken_copies_in_Redis_never_change_what_a_user_sees()
+    {
+        await using var redis = await ConnectionMultiplexer.ConnectAsync(new ConfigurationOptions
+        {
+            EndPoints = { "localhost:6379" }, Password = DbConnections.Setting("REDIS_PASSWORD")
+        });
+        var db = redis.GetDatabase();
+        string[] keys = ["rules:1", "doctypes:1", "boosts:1"];
+        foreach (var key in keys)
+            await db.StringSetAsync(key, "broken", TimeSpan.FromMinutes(1));
+
+        var user = Named("branch.buyer");
+        AssertSame(IdsOf(user.Groups), await api.AllIdsAsync(await api.TokenAsync(user.Email)));
+
+        foreach (var key in keys)      // replaced from SQL, for one minute at most
+        {
+            Assert.NotEqual("broken", (string?)await db.StringGetAsync(key));
+            Assert.InRange((await db.KeyTimeToLiveAsync(key))!.Value, TimeSpan.Zero, TimeSpan.FromMinutes(1));
+        }
     }
 
     /// <summary>There are no planted requisitions or goods receipts: they are covered by having the same rules as invoices.</summary>

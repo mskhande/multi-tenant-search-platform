@@ -9,8 +9,8 @@ namespace Infrastructure;
 /// <summary>Reads rule configuration and one user's access data from SQL (ADR-003 tables).</summary>
 public static class AccessReader
 {
-    /// <summary>The tenant's whole rule configuration, parsed and validated (what the rules cache holds).</summary>
-    public static async Task<TenantRules> ReadRulesAsync(ITenantSession session, MappingFields fields)
+    /// <summary>The tenant's whole rule configuration as it is in SQL (what the shared cache holds).</summary>
+    public static async Task<RuleConfig> ReadRuleConfigAsync(ITenantSession session)
     {
         var attributes = await session.QueryAsync<AttributeRow>(
             "SELECT Token, Kind, EsField, DocTypeId, Operator, CompareValue, IsArray FROM dbo.RuleAttribute;");
@@ -28,15 +28,14 @@ public static class AccessReader
 
         var conditionsByRule = conditions.ToLookup(c => c.RuleId);
 
-        return TenantRules.Build(
+        return new RuleConfig(
             attributes.Select(a => new RuleAttributeInfo(
                 a.Token, (RuleAttributeKind)a.Kind, a.EsField, a.DocTypeId, a.Operator, a.CompareValue, a.IsArray ?? false)).ToList(),
             rules.Select(r => new AccessRuleInfo(
                 r.RuleId, r.DocTypeId, r.Priority, r.IsDefault, r.Expression,
                 conditionsByRule[r.RuleId].Select(c => new RuleCondition(c.ActivityId, (ConditionType)c.ConditionType)).ToList())).ToList(),
             settings.Select(s => new DirectionSetting(s.DocTypeId, s.Token, (TreeDirection)s.Direction)).ToList(),
-            docTypeIds,
-            fields);
+            docTypeIds);
     }
 
     /// <summary>

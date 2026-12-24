@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using Core;
 using Core.Rules;
 using Core.Search;
@@ -28,13 +27,10 @@ public interface ICallerAccess
 
 /// <summary>
 /// The tenant is worked out from the GlobalUserId and nothing else. User status, activities and
-/// grants are read fresh for every request; type names and boosts are cached per tenant (60 min).
+/// grants are read fresh for every request; rules, type names and boosts come from the shared cache.
 /// </summary>
-public sealed class CallerAccess(AccessService access) : ICallerAccess
+public sealed class CallerAccess(AccessService access, ITenantCache cache) : ICallerAccess
 {
-    private static readonly TimeSpan CatalogLifetime = TimeSpan.FromMinutes(60);
-    private readonly ConcurrentDictionary<int, (IReadOnlyList<DocTypeInfo> Types, IReadOnlyList<FieldBoost> Boosts, DateTime LoadedAtUtc)> _catalogs = new();
-
     public async Task<CallerContext?> FindAsync(long globalUserId)
     {
         var tenant = await TenantResolver.FindActiveAsync(UserKey.TenantIdOf(globalUserId));
@@ -44,8 +40,7 @@ public sealed class CallerAccess(AccessService access) : ICallerAccess
         var (user, results) = await access.ForUserAsync(session, globalUserId, SearchSources.All.Select(s => s.DocTypeId));
         if (!user.IsActive) return null;
 
-        var (types, boosts) = await CatalogAsync(session);
-        return new CallerContext(tenant, results, types, boosts);
+        return new CallerContext(tenant, results, await DocTypesAsync(session), await BoostsAsync(session));
     }
 
     public async Task<long?> FindLoginAsync(string email)
@@ -58,19 +53,15 @@ public sealed class CallerAccess(AccessService access) : ICallerAccess
         return globalUserId is long id && await FindAsync(id) is not null ? id : null;
     }
 
-    private async Task<(IReadOnlyList<DocTypeInfo> Types, IReadOnlyList<FieldBoost> Boosts)> CatalogAsync(ITenantSession session)
-    {
-        if (_catalogs.TryGetValue(session.TenantId, out var cached) && DateTime.UtcNow - cached.LoadedAtUtc < CatalogLifetime)
-            return (cached.Types, cached.Boosts);
+    private Task<List<DocTypeInfo>> DocTypesAsync(ITenantSession session) =>
+        cache.GetOrLoadAsync("doctypes", session.TenantId, async () =>
+            (await session.QueryAsync<TypeRow>("SELECT DocTypeId, DocTypeKey, DocTypeName FROM dbo.DocumentType;"))
+            .Select(t => new DocTypeInfo(t.DocTypeId, t.DocTypeKey, t.DocTypeName)).ToList());
 
-        var types = (await session.QueryAsync<TypeRow>("SELECT DocTypeId, DocTypeKey, DocTypeName FROM dbo.DocumentType;"))
-            .Select(t => new DocTypeInfo(t.DocTypeId, t.DocTypeKey, t.DocTypeName)).ToList();
-        var boosts = (await session.QueryAsync<BoostRow>("SELECT FieldKey, Boost FROM dbo.SearchFieldBoost WHERE IsActive = 1;"))
-            .Select(b => new FieldBoost(b.FieldKey, b.Boost)).ToList();
-
-        _catalogs[session.TenantId] = (types, boosts, DateTime.UtcNow);
-        return (types, boosts);
-    }
+    private Task<List<FieldBoost>> BoostsAsync(ITenantSession session) =>
+        cache.GetOrLoadAsync("boosts", session.TenantId, async () =>
+            (await session.QueryAsync<BoostRow>("SELECT FieldKey, Boost FROM dbo.SearchFieldBoost WHERE IsActive = 1;"))
+            .Select(b => new FieldBoost(b.FieldKey, b.Boost)).ToList());
 
     private sealed class TypeRow
     {

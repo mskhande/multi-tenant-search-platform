@@ -17,7 +17,7 @@ public static class AccessCommands
     public static async Task<int> CheckRulesAsync(Tenant tenant)
     {
         await using var session = await TenantSession.OpenAsync(tenant);
-        var rules = await AccessReader.ReadRulesAsync(session, LoadMapping());
+        var rules = (await AccessReader.ReadRuleConfigAsync(session)).Build(LoadMapping());
 
         Console.WriteLine($"Rule check: {tenant.DatabaseName}");
         foreach (var source in SearchSources.All)
@@ -41,7 +41,7 @@ public static class AccessCommands
         if (sources.Count == 0)
             throw new ArgumentException($"Unknown document type '{docTypeKey}'. Use one of: {string.Join(", ", SearchSources.All.Select(s => s.Key))}");
 
-        var service = new AccessService(new MemoryTreePaths(), LoadMapping());
+        var service = new AccessService(new MemoryTreePaths(), LoadMapping(), new NoTenantCache());
         await using var session = await TenantSession.OpenAsync(tenant);
         var (user, results) = await service.ForUserAsync(session, globalUserId, sources.Select(s => s.DocTypeId));
 

@@ -38,6 +38,7 @@ public sealed class ApiTests : IDisposable
     {
         b.UseEnvironment(environment);
         b.UseSetting("API_JWT_KEY", Key);
+        b.UseSetting("REDIS_PASSWORD", "unused");
         b.ConfigureTestServices(s =>
         {
             s.Replace(ServiceDescriptor.Singleton<ICallerAccess>(_callers));

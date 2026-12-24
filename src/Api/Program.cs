@@ -23,6 +23,9 @@ builder.Services.Configure<RouteHandlerOptions>(o => o.ThrowOnBadRequest = false
 
 builder.Services.AddSingleton<ITreePaths, MemoryTreePaths>();
 builder.Services.AddSingleton(_ => MappingFields.FromFile(Path.Combine(DbConnections.RepoRoot, "es", "tenant-template", "index_v1.json")));
+var redisPassword = builder.Configuration["REDIS_PASSWORD"] ?? DbConnections.Setting("REDIS_PASSWORD");
+builder.Services.AddSingleton<ICacheStore>(_ => new RedisStore("127.0.0.1:6379", redisPassword));
+builder.Services.AddSingleton<ITenantCache, TenantCache>();
 builder.Services.AddSingleton<AccessService>();
 builder.Services.AddSingleton<ICallerAccess, CallerAccess>();
 builder.Services.AddHttpClient<IDocumentSearchClient, DocumentSearchClient>(c => c.Timeout = TimeSpan.FromSeconds(10));
