@@ -40,10 +40,12 @@ public sealed class TenantSession : ITenantSession, IAsyncDisposable
         }
     }
 
-    public async Task<IResultSets> ExecuteAsync(string procedureName, IReadOnlyCollection<long> documentIds) =>
+    public Task<IResultSets> ExecuteAsync(string procedureName, IReadOnlyCollection<long> documentIds) =>
+        ExecuteAsync(procedureName, new { DocumentIds = string.Join(',', documentIds) });
+
+    public async Task<IResultSets> ExecuteAsync(string procedureName, object? parameters = null) =>
         new DapperResultSets(await _connection.QueryMultipleAsync(
-            procedureName, new { DocumentIds = string.Join(',', documentIds) },
-            _transaction, TimeoutSeconds, CommandType.StoredProcedure));
+            procedureName, parameters, _transaction, TimeoutSeconds, CommandType.StoredProcedure));
 
     public async Task<IReadOnlyList<T>> QueryAsync<T>(string sql, object? parameters = null) =>
         (await _connection.QueryAsync<T>(sql, parameters, _transaction, TimeoutSeconds)).AsList();

@@ -1,4 +1,3 @@
-using Core;
 using Core.Rules;
 using Core.Search;
 using Core.Search.Sources;
@@ -33,11 +32,12 @@ public sealed class CallerAccess(AccessService access, ITenantCache cache) : ICa
 {
     public async Task<CallerContext?> FindAsync(long globalUserId)
     {
-        var tenant = await TenantResolver.FindActiveAsync(UserKey.TenantIdOf(globalUserId));
-        if (tenant is null) return null;
+        // Two database calls per request: 1. TenantConfig (route + login), 2. tenant DB (the user's access).
+        if (await TenantResolver.FindByUserAsync(globalUserId) is not { IsActive: true, Tenant: var tenant })
+            return null;
 
         await using var session = await TenantSession.OpenAsync(tenant);
-        var (user, results) = await access.ForUserAsync(session, globalUserId, SearchSources.All.Select(s => s.DocTypeId));
+        var (user, results) = await access.ForUserAsync(session, globalUserId, loginIsActive: true, SearchSources.All.Select(s => s.DocTypeId));
         if (!user.IsActive) return null;
 
         return new CallerContext(tenant, results, await DocTypesAsync(session), await BoostsAsync(session));

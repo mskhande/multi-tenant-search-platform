@@ -43,7 +43,8 @@ public static class AccessCommands
 
         var service = new AccessService(new MemoryTreePaths(), LoadMapping(), new NoTenantCache());
         await using var session = await TenantSession.OpenAsync(tenant);
-        var (user, results) = await service.ForUserAsync(session, globalUserId, sources.Select(s => s.DocTypeId));
+        var login = await TenantResolver.FindByUserAsync(globalUserId);
+        var (user, results) = await service.ForUserAsync(session, globalUserId, login?.IsActive == true, sources.Select(s => s.DocTypeId));
 
         Console.WriteLine($"User {globalUserId} in {tenant.DatabaseName}: {(user.IsActive ? "active" : "DENIED")}");
         if (user.IsActive)

@@ -31,6 +31,7 @@ public interface ITenantSession
 {
     int TenantId { get; }
     Task<IResultSets> ExecuteAsync(string procedureName, IReadOnlyCollection<long> documentIds);
+    Task<IResultSets> ExecuteAsync(string procedureName, object? parameters = null);
     Task<IReadOnlyList<T>> QueryAsync<T>(string sql, object? parameters = null);
 }
 

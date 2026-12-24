@@ -17,10 +17,10 @@ public sealed class AccessService(ITreePaths treePaths, MappingFields fields, IT
     }
 
     public async Task<(UserAccess User, IReadOnlyList<AccessResult> Results)> ForUserAsync(
-        ITenantSession session, long globalUserId, IEnumerable<int> docTypeIds)
+        ITenantSession session, long globalUserId, bool loginIsActive, IEnumerable<int> docTypeIds)
     {
         var rules = await GetRulesAsync(session);
-        var user = await AccessReader.ReadUserAsync(session.TenantId, session, globalUserId, treePaths);
+        var user = await AccessReader.ReadUserAsync(session, globalUserId, loginIsActive, treePaths);
         return (user, docTypeIds.Select(id => AccessCompiler.For(rules, id, user)).ToList());
     }
 }

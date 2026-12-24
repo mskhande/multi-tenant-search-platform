@@ -1,30 +1,21 @@
 using Core;
 using Core.Rules;
 using Core.Search;
-using Dapper;
-using Microsoft.Data.SqlClient;
 
 namespace Infrastructure;
 
-/// <summary>Reads rule configuration and one user's access data from SQL (ADR-003 tables).</summary>
+/// <summary>Reads rule configuration and one user's access data (procedures in sql/tenant-template/access, ADR-003).</summary>
 public static class AccessReader
 {
     /// <summary>The tenant's whole rule configuration as it is in SQL (what the shared cache holds).</summary>
     public static async Task<RuleConfig> ReadRuleConfigAsync(ITenantSession session)
     {
-        var attributes = await session.QueryAsync<AttributeRow>(
-            "SELECT Token, Kind, EsField, DocTypeId, Operator, CompareValue, IsArray FROM dbo.RuleAttribute;");
-        var rules = await session.QueryAsync<RuleRow>(
-            "SELECT RuleId, DocTypeId, Priority, IsDefault, Expression FROM dbo.AccessRule;");
-        var conditions = await session.QueryAsync<ConditionRow>(
-            "SELECT RuleId, ActivityId, ConditionType FROM dbo.AccessRule_Activity;");
-        var settings = await session.QueryAsync<SettingRow>(
-            """
-            SELECT s.DocTypeId, a.Token, s.Direction
-            FROM dbo.DocumentTypeSetting s
-            JOIN dbo.RuleAttribute a ON a.RuleAttributeId = s.RuleAttributeId;
-            """);
-        var docTypeIds = await session.QueryAsync<int>("SELECT DocTypeId FROM dbo.DocumentType;");
+        using var sets = await session.ExecuteAsync("dbo.AccessRule_GetConfig");
+        var attributes = await sets.ReadAsync<AttributeRow>();
+        var rules = await sets.ReadAsync<RuleRow>();
+        var conditions = await sets.ReadAsync<ConditionRow>();
+        var settings = await sets.ReadAsync<SettingRow>();
+        var docTypeIds = await sets.ReadAsync<int>();
 
         var conditionsByRule = conditions.ToLookup(c => c.RuleId);
 
@@ -39,11 +30,12 @@ public static class AccessReader
     }
 
     /// <summary>
-    /// One user's access data, read fresh every time. Denied (IsActive = false) when the user belongs
-    /// to another tenant, does not exist, or is inactive in the tenant DB OR in TenantConfig (ADR-001).
+    /// One user's access data, read fresh every time (one procedure call). Denied (IsActive = false) when the
+    /// user belongs to another tenant, does not exist, or is inactive in the tenant DB OR in TenantConfig
+    /// (ADR-001; loginIsActive comes from UserLogin_GetRoute).
     /// Grant nodes that are not in the tree are dropped (that grant only) and reported as warnings.
     /// </summary>
-    public static async Task<UserAccess> ReadUserAsync(int tenantId, ITenantSession session, long globalUserId, ITreePaths treePaths)
+    public static async Task<UserAccess> ReadUserAsync(ITenantSession session, long globalUserId, bool loginIsActive, ITreePaths treePaths)
     {
         var warnings = new List<string>();
         UserAccess Denied(string why)
@@ -52,40 +44,25 @@ public static class AccessReader
             return new UserAccess(globalUserId, false, new HashSet<int>(), new Dictionary<TreeKind, TreeGrants>(), warnings);
         }
 
-        if (UserKey.TenantIdOf(globalUserId) != tenantId)
-            return Denied($"user {globalUserId} belongs to tenant {UserKey.TenantIdOf(globalUserId)}, not {tenantId}");
+        if (UserKey.TenantIdOf(globalUserId) != session.TenantId)
+            return Denied($"user {globalUserId} belongs to tenant {UserKey.TenantIdOf(globalUserId)}, not {session.TenantId}");
+        if (!loginIsActive)
+            return Denied("login or tenant is missing or inactive in TenantConfig");
 
-        // 1. tenant DB: status + activities (one query)
-        var userRows = await session.QueryAsync<UserRow>(
-            """
-            SELECT u.IsActive, ua.ActivityId
-            FROM dbo.[User] u
-            LEFT JOIN dbo.UserActivity ua ON ua.GlobalUserId = u.GlobalUserId
-            WHERE u.GlobalUserId = @globalUserId;
-            """, new { globalUserId });
-        if (userRows.Count == 0)
-            return Denied($"user {globalUserId} not found in the tenant database");
-        if (!userRows[0].IsActive)
-            return Denied("user is inactive in the tenant database");
-
-        // 2. TenantConfig: login active?
-        await using (var config = new SqlConnection(DbConnections.TenantConfig))
+        IReadOnlyList<bool> status;
+        IReadOnlyList<int> activities;
+        IReadOnlyList<GrantRow> grantRows;
+        using (var sets = await session.ExecuteAsync("dbo.User_GetAccess", new { GlobalUserId = globalUserId }))
         {
-            var loginActive = await config.QuerySingleOrDefaultAsync<bool?>(
-                "SELECT IsActive FROM dbo.UserLogin WHERE GlobalUserId = @globalUserId;", new { globalUserId });
-            if (loginActive != true)
-                return Denied(loginActive is null ? "no UserLogin row" : "login is inactive in TenantConfig");
+            status = await sets.ReadAsync<bool>();
+            activities = await sets.ReadAsync<int>();
+            grantRows = await sets.ReadAsync<GrantRow>();
         }
 
-        // 3. tenant DB: grants of all three trees (one query)
-        var grantRows = await session.QueryAsync<GrantRow>(
-            """
-            SELECT 0 AS Tree, CategoryId AS NodeId FROM dbo.User_Category     WHERE GlobalUserId = @globalUserId
-            UNION ALL
-            SELECT 1,         OrgId              FROM dbo.User_Organisation WHERE GlobalUserId = @globalUserId
-            UNION ALL
-            SELECT 2,         RegionId           FROM dbo.User_Region       WHERE GlobalUserId = @globalUserId;
-            """, new { globalUserId });
+        if (status.Count == 0)
+            return Denied($"user {globalUserId} not found in the tenant database");
+        if (!status[0])
+            return Denied("user is inactive in the tenant database");
 
         var trees = new Dictionary<TreeKind, TreeGrants>();
         foreach (var group in grantRows.GroupBy(g => (TreeKind)g.Tree))
@@ -100,8 +77,7 @@ public static class AccessReader
             trees[group.Key] = new TreeGrants(paths.Keys.ToArray(), ancestors);
         }
 
-        var activities = userRows.Where(r => r.ActivityId is not null).Select(r => r.ActivityId!.Value).ToHashSet();
-        return new UserAccess(globalUserId, true, activities, trees, warnings);
+        return new UserAccess(globalUserId, true, activities.ToHashSet(), trees, warnings);
     }
 
     // Row shapes = SQL column types exactly (TINYINT = byte, SMALLINT = short, BIT = bool).
@@ -137,12 +113,6 @@ public static class AccessReader
         public int DocTypeId { get; init; }
         public string Token { get; init; } = "";
         public byte Direction { get; init; }
-    }
-
-    private sealed class UserRow
-    {
-        public bool IsActive { get; init; }
-        public int? ActivityId { get; init; }
     }
 
     private sealed class GrantRow

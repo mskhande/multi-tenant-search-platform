@@ -5,7 +5,7 @@ namespace DataGenerator;
 
 /// <summary>
 /// DEV ONLY (--reset): drops the tenant database, rebuilds it from the repo's SQL scripts
-/// (000 + template 001-007 + search procedures) and deletes the tenant's UserLogin rows. Only tenants that passed
+/// (000 + template 001-007 + access and search procedures) and deletes the tenant's UserLogin rows. Only tenants that passed
 /// the allow-list (tenants.json) and are registered in TenantConfig ever get here.
 /// </summary>
 public static partial class TenantReset
@@ -15,6 +15,8 @@ public static partial class TenantReset
     [
         "001_masters.sql", "002_trees.sql", "003_users_access.sql", "004_documents.sql",
         "005_document_types.sql", "006_tenant_settings.sql", "007_reference_data.sql",
+        "access/User_GetAccess.sql",
+        "access/AccessRule_GetConfig.sql",
         "search/Document_GetForSearch.sql",
         "search/Requisition_GetForSearch.sql",
         "search/PurchaseOrder_GetForSearch.sql",
