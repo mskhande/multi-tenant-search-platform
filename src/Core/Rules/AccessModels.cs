@@ -9,7 +9,7 @@ public enum TreeDirection : byte { Down = 0, Both = 1 }
 /// <summary>DocumentTypeSetting row: per document type and Tree word, Down or Both. A missing row = Down.</summary>
 public sealed record DirectionSetting(int DocTypeId, string Token, TreeDirection Direction);
 
-/// <summary>A rule with its text already parsed (parsed once, when the rules are loaded).</summary>
+/// <summary>A rule with its text already parsed (parsed when the rules are read).</summary>
 public sealed record ParsedRule(AccessRuleInfo Info, RuleNode Tree);
 
 /// <summary>
@@ -24,8 +24,8 @@ public sealed record DocTypeRuleSet(
     IReadOnlyDictionary<string, TreeDirection> Directions);
 
 /// <summary>
-/// One tenant's rules, parsed and validated. This is what the rules cache holds (per tenant):
-/// searches never parse or validate.
+/// One tenant's rules, parsed and validated. Built from RuleConfig on every read (about 0.05 ms), so
+/// whatever comes out of the shared cache is always checked.
 /// </summary>
 public sealed record TenantRules(
     IReadOnlyDictionary<int, DocTypeRuleSet> DocTypes,

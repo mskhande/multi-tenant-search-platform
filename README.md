@@ -16,13 +16,13 @@ Search for business documents across many client companies (tenants), where ever
 - **Access rules compiled to Elasticsearch.** Rules such as `Creator | Stakeholder | (Category & Organisation)` are parsed and turned into one Elasticsearch filter. One compiler, used everywhere; rules never run in SQL.
 - **Up-and-down visibility on large trees.** Category, organisation and region trees (a 65,000-node category tree in the test data). Documents store their ancestors, never descendants, so the filter does not grow with the tree: 8.5 category IDs per document instead of 523 (measured on 1 million documents).
 - **Strict tenant isolation.** One SQL Server database and one Elasticsearch index per tenant. The login token carries identity only (tenant and user), never permissions.
-- **Proof before claims.** Planted documents and test users have exact expected counts, known by construction, so a wrong result shows up as a number mismatch. 48 leak tests compare the API's answers with them: document IDs, counts and the document-open check.
+- **Proof before claims.** Planted documents and test users have exact expected counts, known by construction, so a wrong result shows up as a number mismatch. 49 leak tests compare the API's answers with them: document IDs, counts and the document-open check.
 
 ## What exists today
 
 | Area | Status |
 |---|---|
-| Docker Compose: SQL Server 2022, Elasticsearch 9.3.2, Kibana | ✅ Built |
+| Docker Compose: SQL Server 2022, Elasticsearch 9.3.2, Kibana, Redis 8 | ✅ Built |
 | `TenantConfig` database (tenant routing, user logins) | ✅ Built |
 | Tenant schema template: 39 tables, 1 sequence, 1 view, 3 triggers | ✅ Built |
 | Reference data (document types, statuses, activities, access rules, tree roots) | ✅ Built |
@@ -36,8 +36,9 @@ Search for business documents across many client companies (tenants), where ever
 | Bulk loader: versioned index, count check per type, atomic alias switch | ✅ Built |
 | **Rule engine**: parser, rule check, rule picker, Elasticsearch compiler | ✅ Built; planted test users get their exact expected counts |
 | **Search API**: search with counts per document type, filters, document-open check (200 / 403 / 401), dev-only login | ✅ Built |
-| **Leak test suite** (`tests/SecurityTests`): 48 tests through the real API, SQL Server and Elasticsearch | ✅ All passing |
-| Unit + API tests (xUnit, no servers needed): 97 | ✅ All passing |
+| **Redis cache** for tenant data (rules, type names, search boosts): 1 minute, falls back to SQL | ✅ Built; the per-user cache comes with change events (Phase 2) |
+| **Leak test suite** (`tests/SecurityTests`): 49 tests through the real API, SQL Server, Elasticsearch and Redis | ✅ All passing |
+| Unit + API tests (xUnit, no servers needed): 107 | ✅ All passing |
 | Architecture decisions (ADR-001 to ADR-004) and test-data specification | ✅ Written |
 
 ## Measured so far
@@ -49,7 +50,7 @@ Search for business documents across many client companies (tenants), where ever
 | Repeatability | Same seed → identical data after `--reset` |
 | Elasticsearch bulk load (`Tenant_Acme`) | 1,000,191 documents in 3 min 57 s, 2.2 GB, all counts equal to SQL |
 | Category IDs stored per document | 8.5 (ancestors) vs 523 (descendants, the rejected design) |
-| Leak tests on 1 million documents | 48 of 48 pass: exact document IDs for 10 planted users, both admins equal to SQL totals, inactive users and the other tenant denied |
+| Leak tests on 1 million documents | 49 of 49 pass: exact document IDs for 10 planted users, both admins equal to SQL totals, inactive users and the other tenant denied, damaged cache copies ignored |
 | Search latency, sync lag | Not measured yet (Phase 2) |
 
 ## Roadmap
@@ -66,7 +67,7 @@ Search for business documents across many client companies (tenants), where ever
 **Phase 2: sync and operations (target end of January 2027)**
 - Change-data capture: SQL Server CDC → Debezium → Redpanda → .NET indexer, using `ROWVERSION` as the Elasticsearch version
 - Measured sync lag (target p95 < 1 s)
-- Redis cache for rules and per-user access filters, cleared by the same change events
+- Redis: rules cache built (1 minute); next: per-user access filters, both cleared by the same change events
 - k6 load tests on 1M documents (target: p95 < 50 ms with access filters on)
 - Later: MongoDB audit log, zero-downtime reindex via alias swap, index consistency checker
 
@@ -90,15 +91,15 @@ Search for business documents across many client companies (tenants), where ever
 
 Requirements: Docker Desktop, .NET 10 SDK, and a SQL client (VS Code with the "SQL Server (mssql)" extension, or SSMS).
 
-1. Copy `.env.example` to `.env` and set your own local password and token signing key (`API_JWT_KEY`).
+1. Copy `.env.example` to `.env` and set your own local passwords (`MSSQL_SA_PASSWORD`, `REDIS_PASSWORD`) and token signing key (`API_JWT_KEY`).
 2. Start the containers: `docker compose up -d`
 3. Connect to `localhost,1433` and run, in order:
    - `sql/tenantconfig/` scripts (000–003; 000 creates the database), then `sql/tenantconfig/tests/`
    - `sql/tenants/acme/000_create_database.sql`
    - In `Tenant_Acme`: `sql/tenant-template/001` to `007`, then the scripts in `sql/tenant-template/tests/`
    - Every check script prints PASS or FAIL per check and a summary.
-   - `powershell -ExecutionPolicy Bypass -File sql\deploy-search-procedures.ps1` creates the search procedures in
-     both tenants (needs `Tenant_Globex` too: same steps as Acme).
+   - `powershell -ExecutionPolicy Bypass -File sql\deploy-search-procedures.ps1` creates the access and search procedures in
+     `TenantConfig` and both tenants (needs `Tenant_Globex` too: same steps as Acme).
 4. Generate data (test tenants only; the tenant must be in `src/DataGenerator/tenants.json` and empty):
    ```
    dotnet run --project src/DataGenerator -- --tenant Tenant_Acme --docs 100000 --seed 42
@@ -135,12 +136,14 @@ es/tenant-template/   Elasticsearch index settings + mapping (same for every ten
 sql/tenantconfig/     Tenant routing + user login database
 sql/tenant-template/  Tenant schema 001–007 + PASS/FAIL checks (tests/)
 sql/tenants/          Per-tenant database creation
+sql/tenantconfig/procedures/  Login and tenant routing, first step of every request
+sql/tenant-template/access/  Read procedures for access (user, rules)
 sql/tenant-template/search/  Read procedures for search, one file per owning team
 sql/dev/              Read-only queries to explore generated data
 src/Api/              Search API (ASP.NET Core) + search.http demo requests
 src/DataGenerator/    C# fake-data generator
 src/Core/             Search document builder (one class per document type), rule engine, query builder
-src/Infrastructure/   SQL Server and Elasticsearch access
+src/Infrastructure/   SQL Server, Elasticsearch and Redis access
 src/SearchLoader/     Bulk load from SQL into Elasticsearch, rule check, access proof
 tests/Core.Tests/     Unit tests (xUnit)
 tests/Api.Tests/      API tests with SQL and Elasticsearch replaced

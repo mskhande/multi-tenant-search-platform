@@ -277,7 +277,8 @@ The compiler output is **one clause**, which the search API always puts into `bo
 
 - **Where it runs:** (1) the rule check across all tenant databases before a release
   (`SearchLoader rules <tenant>`, exit code 1 on any error, so the pipeline blocks and the owning
-  team is told); (2) when the rules are loaded into the cache. **Never per search.**
+  team is told); (2) every time the rules are read, from the cache or from SQL (0.05 ms for all 15 rules; until Dec 24
+  only at cache load, but the cache now holds plain rows, so its content is checked too).
 - **Any error blocks the whole document type for that tenant** (match_none for every user + an
   alert), even when only some users would be affected: one simple, predictable behaviour that
   support can recognise. Other document types and other tenants are not affected.
@@ -318,12 +319,20 @@ manages the cache) are **two components inside one service**, not separate servi
   - Tree changes need no invalidation: node moves are not supported (ADR-004), and adding a
     node changes nothing in a cached filter (it holds grant IDs and their fixed ancestors)
 - TTL is a safety net in case an invalidation is missed.
-- A failed, empty or unreadable cache entry means deny, never "no filter".
+- A missing or unreadable cache copy, or Redis being down, means **read SQL**, never "no filter". If SQL cannot be
+  read either, the request fails.
 - Redis is never exposed publicly and requires a password (`.env`); TLS in production.
-- **Phase 1 (built Dec 23):** level 1 only, in memory (parsed + validated rules per tenant, 60 min).
-  The user part is read fresh for every request (status + activities, grants, and the TenantConfig
-  login check). Level 2 comes with Redis **and** CDC invalidation in Phase 2: a user cache without
-  invalidation would keep a removed grant working until the TTL ends.
+- **Built so far (Dec 24):** level 1 in Redis, with a TTL of **1 minute instead of 60 until CDC invalidation exists**.
+  The first version kept the rules in the API's memory for 60 minutes: a stricter rule could go unnoticed for an hour,
+  and clearing it needed a restart of every API server.
+  - **What is stored:** the plain SQL rows (about 4 KB per tenant), not the parsed rules. They are parsed and checked on every
+    read (0.05 ms), so a damaged copy is handled like a broken rule in SQL.
+  - **Redis problems never stop a search:** wait at most 0.5 s, then read SQL. At most one warning per minute in the log.
+  - Type names (`doctypes:{tenantId}`) and search boosts (`boosts:{tenantId}`) use the same cache.
+- **The user is read fresh for every request until CDC**, in two procedure calls: `UserLogin_GetRoute` (TenantConfig:
+  tenant + login active) and `User_GetAccess` (tenant DB: status, activities, grants). Level 2 waits for CDC: a user
+  cache without invalidation would keep a removed grant working until the TTL ends.
+- **Procedures return plain data only.** Which rule applies is decided by the rule engine, never in SQL.
 - **Known limitation:** an evaluation in progress during invalidation can write back a stale
   entry, which lives until TTL expiry. Accepted; a version number per tenant would remove it.
 
@@ -399,10 +408,10 @@ the filter and the count per document type. On Dec 23 it returned the expected c
 checks (11 planted Acme users + the Globex twin) (e.g. branch buyer 55 POs + 6 invoices, Mumbai user 14 contracts, inactive user
 and Globex twin denied).
 
-**Leak tests** (`tests/SecurityTests`, Dec 24): 48 tests log in as the planted users and call the real API on
+**Leak tests** (`tests/SecurityTests`, Dec 24): 49 tests log in as the planted users and call the real API on
 the real servers. They compare exact document IDs, counts per type and the document-open check (one document
 from every planted group), search for the exact code of hidden documents (no result **and** no count), compare
-both admins with fresh SQL totals, and check inactive users (401 even with a valid token) and the Globex twin.
+both admins with fresh SQL totals, and check inactive users (401 even with a valid token), the Globex twin, and that damaged copies in Redis change nothing.
 Expected results are copied from `docs/test-data.md`, never calculated from the rules. If a server is off, the
 tests fail; they are never skipped.
 

@@ -28,7 +28,7 @@ public sealed record RuleError(int DocTypeId, int RuleId, string Message);
 /// Runs on what is IN the database (rules can be written directly in SQL), so it is used by:
 ///   - the rule check across all tenant DBs before a release
 ///   - the rules cache: a document type with any error is BLOCKED (0 results + alert)
-/// Never per search: the result is cached with the parsed rules.
+/// Runs on every read of the rules (about 0.05 ms), so copies from the shared cache are checked too.
 /// </summary>
 public sealed class RuleValidator
 {
