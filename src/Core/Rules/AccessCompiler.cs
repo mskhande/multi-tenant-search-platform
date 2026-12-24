@@ -86,14 +86,14 @@ public static class AccessCompiler
             !user.Trees.TryGetValue(tree, out var grants) || grants.Nodes.Count == 0)
             return MatchNone();                                            // decision 2
 
-        var down = Terms(attribute.EsField + ".pathIds", grants.Nodes);
+        var down = Terms(SearchFields.PathIds(attribute.EsField), grants.Nodes);
         var direction = directions.GetValueOrDefault(attribute.Token, TreeDirection.Down);
         if (direction == TreeDirection.Down || grants.Ancestors.Count == 0)
             return down;
 
         // Both: ancestors are matched against mapped (where the document is tagged), never pathIds,
         // otherwise a Mumbai user would see Delhi documents through their shared parent (ADR-003).
-        return Any([down, Terms(attribute.EsField + ".mapped.id", grants.Ancestors)]);
+        return Any([down, Terms(SearchFields.MappedId(attribute.EsField), grants.Ancestors)]);
     }
 
     private static JsonObject Fixed(RuleAttributeInfo attribute)

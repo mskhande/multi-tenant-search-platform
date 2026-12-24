@@ -1,3 +1,5 @@
+using Core.Search;
+
 namespace Core.Rules;
 
 // Shapes that mirror the SQL tables (003_users_access.sql). Filled from SQL in session 12.
@@ -59,7 +61,7 @@ public sealed class RuleValidator
     /// </summary>
     public static IEnumerable<string> RequiredFields(RuleAttributeInfo attribute) =>
         attribute.Kind == RuleAttributeKind.Tree
-            ? new[] { attribute.EsField + ".pathIds", attribute.EsField + ".mapped.id" }
+            ? new[] { SearchFields.PathIds(attribute.EsField), SearchFields.MappedId(attribute.EsField) }
             : new[] { attribute.EsField };
 
     private void ValidateRule(AccessRuleInfo rule, List<RuleError> errors)

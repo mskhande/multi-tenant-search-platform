@@ -89,9 +89,9 @@ public static class AccessTrees
 {
     public static TreeKind? TreeOf(RuleAttributeInfo attribute) => attribute.EsField switch
     {
-        "document.category" => TreeKind.Category,
-        "document.organisation" => TreeKind.Organisation,
-        "document.region" => TreeKind.Region,
+        SearchFields.Category => TreeKind.Category,
+        SearchFields.Organisation => TreeKind.Organisation,
+        SearchFields.Region => TreeKind.Region,
         _ => null
     };
 }

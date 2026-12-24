@@ -38,7 +38,7 @@ Search for business documents across many client companies (tenants), where ever
 | **Search API**: search with counts per document type, filters, document-open check (200 / 403 / 401), dev-only login | ✅ Built |
 | **Redis cache** for tenant data (rules, type names, search boosts): 1 minute, falls back to SQL | ✅ Built; the per-user cache comes with change events (Phase 2) |
 | **Leak test suite** (`tests/SecurityTests`): 49 tests through the real API, SQL Server, Elasticsearch and Redis | ✅ All passing |
-| Unit + API tests (xUnit, no servers needed): 107 | ✅ All passing |
+| Unit + API tests (xUnit, no servers needed): 110 | ✅ All passing |
 | Architecture decisions (ADR-001 to ADR-004) and test-data specification | ✅ Written |
 
 ## Measured so far
@@ -145,6 +145,7 @@ sql/tenantconfig/     Tenant routing + user login database
 sql/tenant-template/  Tenant schema 001–007 + PASS/FAIL checks (tests/)
 sql/tenants/          Per-tenant database creation
 sql/tenantconfig/procedures/  Login and tenant routing, first step of every request
+sql/tenant-template/migrations/  One-time changes for existing tenants
 sql/tenant-template/access/  Read procedures for access (user, rules)
 sql/tenant-template/search/  Read procedures for search, one file per owning team
 sql/dev/              Read-only queries to explore generated data

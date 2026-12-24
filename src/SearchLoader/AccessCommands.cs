@@ -2,6 +2,7 @@ using Core.Rules;
 using Core.Search;
 using Core.Search.Sources;
 using Infrastructure;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace SearchLoader;
 
@@ -41,7 +42,7 @@ public static class AccessCommands
         if (sources.Count == 0)
             throw new ArgumentException($"Unknown document type '{docTypeKey}'. Use one of: {string.Join(", ", SearchSources.All.Select(s => s.Key))}");
 
-        var service = new AccessService(new MemoryTreePaths(), LoadMapping(), new NoTenantCache());
+        var service = new AccessService(new MemoryTreePaths(), LoadMapping(), new NoTenantCache(), NullLogger<AccessService>.Instance);   // prints problems itself
         await using var session = await TenantSession.OpenAsync(tenant);
         var login = await TenantResolver.FindByUserAsync(globalUserId);
         var (user, results) = await service.ForUserAsync(session, globalUserId, login?.IsActive == true, sources.Select(s => s.DocTypeId));

@@ -161,7 +161,7 @@ WHERE NOT EXISTS (SELECT 1 FROM dbo.DocumentTypeSetting s
 /*                PO:           Category & Organisation                */
 /*                Contract:     Category & Organisation & Region       */
 /*  Priority 2: Semi                              -> own + stakeholder */
-/*  Priority 3: default (no conditions)           -> own documents     */
+/*  Priority 1000: default (no conditions)        -> own documents     */
 INSERT INTO dbo.AccessRule (DocTypeId, Priority, IsDefault, Expression)
 SELECT r.DocTypeId, r.Priority, r.IsDefault, r.Expression
 FROM (VALUES (1, 1, 0, N'Creator | Stakeholder | Organisation'),                                -- REQ
@@ -172,8 +172,8 @@ FROM (VALUES (1, 1, 0, N'Creator | Stakeholder | Organisation'),                
              (1, 2, 0, N'Creator | Stakeholder'), (2, 2, 0, N'Creator | Stakeholder'),
              (3, 2, 0, N'Creator | Stakeholder'), (4, 2, 0, N'Creator | Stakeholder'),
              (5, 2, 0, N'Creator | Stakeholder'),
-             (1, 3, 1, N'Creator'), (2, 3, 1, N'Creator'), (3, 3, 1, N'Creator'),
-             (4, 3, 1, N'Creator'), (5, 3, 1, N'Creator')
+             (1, 1000, 1, N'Creator'), (2, 1000, 1, N'Creator'), (3, 1000, 1, N'Creator'),   -- far away: 3, 4, 5 ... stay free
+             (4, 1000, 1, N'Creator'), (5, 1000, 1, N'Creator')
      ) r (DocTypeId, Priority, IsDefault, Expression)
 WHERE NOT EXISTS (SELECT 1 FROM dbo.AccessRule a
                   WHERE a.DocTypeId = r.DocTypeId AND a.Priority = r.Priority)

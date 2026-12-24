@@ -40,7 +40,7 @@ internal static class TestData
             {
                 new(Activity(2), ConditionType.AnyOf),
             }),
-            new(id + 3, docTypeId, 3, true, "Creator", new List<RuleCondition>()),
+            new(id + 3, docTypeId, 1000, true, "Creator", new List<RuleCondition>()),
         };
     }
 

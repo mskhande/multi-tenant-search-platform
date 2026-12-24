@@ -36,8 +36,7 @@ public sealed class TenantCache(ICacheStore store, ILogger<TenantCache> log) : I
     /// </summary>
     public static readonly TimeSpan Lifetime = TimeSpan.FromMinutes(1);
 
-    private static readonly long WarnEveryMs = (long)TimeSpan.FromMinutes(1).TotalMilliseconds;
-    private long _nextWarning = long.MinValue;
+    private readonly LogThrottle _throttle = new();
 
     // Strict: a missing or unknown field makes the copy unreadable instead of quietly filling in a default.
     private static readonly JsonSerializerOptions Json = new()
@@ -74,11 +73,10 @@ public sealed class TenantCache(ICacheStore store, ILogger<TenantCache> log) : I
 
     private static bool IsRedisProblem(Exception ex) => ex is RedisException or TimeoutException;
 
-    /// <summary>At most one warning per minute, so a Redis outage does not flood the log.</summary>
+    /// <summary>One warning per minute for all keys together, so a Redis outage does not flood the log.</summary>
     private void Warn(Exception ex, string key)
     {
-        long now = Environment.TickCount64, next = Interlocked.Read(ref _nextWarning);
-        if (now >= next && Interlocked.CompareExchange(ref _nextWarning, now + WarnEveryMs, next) == next)
+        if (_throttle.ShouldLog("cache"))
             log.LogWarning("Cache copy {Key} not usable, reading SQL instead: {Problem}", key, ex.Message);
     }
 }

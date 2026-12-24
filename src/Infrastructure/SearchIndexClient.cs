@@ -109,7 +109,7 @@ public sealed class SearchIndexClient : IDisposable
     /// <summary>Documents per DocTypeId.</summary>
     public async Task<Dictionary<int, long>> CountPerTypeAsync(string index)
     {
-        var query = JsonNode.Parse("""{"size":0,"aggs":{"types":{"terms":{"field":"document.docTypeId","size":1000}}}}""")!;
+        var query = JsonNode.Parse($$"""{"size":0,"aggs":{"types":{"terms":{"field":"{{SearchFields.DocTypeId}}","size":1000} } } }""")!;
         var body = await CallAsync(HttpMethod.Post, $"/{index}/_search", query, $"count documents in {index}");
         return body!["aggregations"]!["types"]!["buckets"]!.AsArray()
             .ToDictionary(b => b!["key"]!.GetValue<int>(), b => b!["doc_count"]!.GetValue<long>());
@@ -154,7 +154,7 @@ public sealed class SearchIndexClient : IDisposable
         Move(tenantAlias, null);
         foreach (var source in sources)
             Move(SearchNames.DocTypeAlias(tenantAlias, source.Key),
-                 new JsonObject { ["term"] = new JsonObject { ["document.docTypeId"] = source.DocTypeId } });
+                 new JsonObject { ["term"] = new JsonObject { [SearchFields.DocTypeId] = source.DocTypeId } });
 
         await CallAsync(HttpMethod.Post, "/_aliases", new JsonObject { ["actions"] = actions }, $"switch aliases to {newIndex}");
     }

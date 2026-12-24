@@ -93,7 +93,8 @@ AccessRule
   RuleId         INT PK (IDENTITY; people identify a rule by type + priority, e.g. "PO / 2")
   DocTypeId      INT FK -> DocumentType
   Priority       SMALLINT      1, 2, 3 ... (UNIQUE per document type)
-  IsDefault      BIT           fallback rule, checked last (at most one per document type)
+  IsDefault      BIT           fallback rule, always checked last whatever its Priority
+                               (at most one per document type; seeded at 1000, so 3, 4, 5 ... stay free)
   Expression     e.g. Creator | Stakeholder | (Category & Organisation & Region)
 
 AccessRule_Activity              (activity conditions of a rule)
@@ -280,7 +281,7 @@ The compiler output is **one clause**, which the search API always puts into `bo
   team is told); (2) every time the rules are read, from the cache or from SQL (0.05 ms for all 15 rules; until Dec 24
   only at cache load, but the cache now holds plain rows, so its content is checked too).
 - **Any error blocks the whole document type for that tenant** (match_none for every user + an
-  alert), even when only some users would be affected: one simple, predictable behaviour that
+  error in the API log, at most once a minute; ignored grants are logged as warnings), even when only some users would be affected: one simple, predictable behaviour that
   support can recognise. Other document types and other tenants are not affected.
 - **Global search** shows a blocked type as "temporarily unavailable", with **no count** (not 0),
   and its documents never appear in the mixed results.

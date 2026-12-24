@@ -138,8 +138,15 @@ public class SearchQueryBuilderTests
     public void Every_field_used_exists_in_the_real_mapping()
     {
         Assert.All(SearchQueryBuilder.ListFields, f => Assert.True(Fields.Contains(f), f));
-        foreach (var f in new[] { "document.docTypeId", "document.statusId", "document.supplier.id", "document.creatorId", "document.createdOn", "document.totalAmount", "document.modifiedOn", "document.documentId" })
-            Assert.True(Fields.Contains(f), f);
+
+        var constants = typeof(SearchFields).GetFields().Select(f => (string)f.GetValue(null)!).ToList();
+        Assert.Equal(18, constants.Count);
+        Assert.All(constants, f => Assert.True(Fields.Contains(f), f));
+        foreach (var tree in new[] { SearchFields.Category, SearchFields.Organisation, SearchFields.Region })
+        {
+            Assert.True(Fields.Contains(SearchFields.PathIds(tree)), tree);
+            Assert.True(Fields.Contains(SearchFields.MappedId(tree)), tree);
+        }
     }
 
     [Fact]

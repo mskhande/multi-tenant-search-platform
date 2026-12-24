@@ -112,8 +112,8 @@ ELSE BEGIN PRINT 'FAIL  DocumentTypeSetting: found ' + CAST(@N AS VARCHAR(10)) +
 SELECT @N = COUNT(*) FROM dbo.AccessRule WHERE DocTypeId BETWEEN 1 AND 5;
 IF @N = 15
    AND (SELECT COUNT(*) FROM dbo.AccessRule
-        WHERE DocTypeId BETWEEN 1 AND 5 AND IsDefault = 1 AND Priority = 3 AND Expression = N'Creator') = 5
-    PRINT 'PASS  AccessRule: 15 rules, default "Creator" at priority 3 for each type';
+        WHERE DocTypeId BETWEEN 1 AND 5 AND IsDefault = 1 AND Priority = 1000 AND Expression = N'Creator') = 5
+    PRINT 'PASS  AccessRule: 15 rules, default "Creator" at priority 1000 for each type';
 ELSE BEGIN PRINT 'FAIL  AccessRule: found ' + CAST(@N AS VARCHAR(10)) + ' rules (or defaults wrong)'; SET @Failures += 1; END
 
 /* ---- CHECK 13: priority-1 trees per type (docs/test-data.md §4) -- */

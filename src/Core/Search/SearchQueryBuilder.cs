@@ -15,10 +15,10 @@ public static class SearchQueryBuilder
     /// <summary>The fields a result list shows. Stakeholders, tree IDs and lines are never returned.</summary>
     public static readonly IReadOnlyList<string> ListFields =
     [
-        "document.documentId", "document.documentCode", "document.documentName", "document.docTypeId",
-        "document.statusId", "document.statusName", "document.subTypeName",
-        "document.supplier.id", "document.supplier.name", "document.creatorId", "document.creatorName",
-        "document.currency", "document.totalAmount", "document.createdOn", "document.modifiedOn"
+        SearchFields.DocumentId, SearchFields.DocumentCode, SearchFields.DocumentName, SearchFields.DocTypeId,
+        SearchFields.StatusId, SearchFields.StatusName, SearchFields.SubTypeName,
+        SearchFields.SupplierId, SearchFields.SupplierName, SearchFields.CreatorId, SearchFields.CreatorName,
+        SearchFields.Currency, SearchFields.TotalAmount, SearchFields.CreatedOn, SearchFields.ModifiedOn
     ];
 
     /// <summary>
@@ -34,11 +34,11 @@ public static class SearchQueryBuilder
             throw new ArgumentException("The request must be validated before a query is built.", nameof(request));
 
         var filters = new JsonArray(AccessFilter(access));
-        AddTerms(filters, "document.statusId", request.StatusIds);
-        AddTerms(filters, "document.supplier.id", request.SupplierIds);
-        AddTerms(filters, "document.creatorId", request.CreatorIds);
-        AddRange(filters, "document.createdOn", ("gte", Day(request.CreatedFrom)), ("lt", Day(request.CreatedTo?.AddDays(1))));
-        AddRange(filters, "document.totalAmount", ("gte", Number(request.AmountMin)), ("lte", Number(request.AmountMax)));
+        AddTerms(filters, SearchFields.StatusId, request.StatusIds);
+        AddTerms(filters, SearchFields.SupplierId, request.SupplierIds);
+        AddTerms(filters, SearchFields.CreatorId, request.CreatorIds);
+        AddRange(filters, SearchFields.CreatedOn, ("gte", Day(request.CreatedFrom)), ("lt", Day(request.CreatedTo?.AddDays(1))));
+        AddRange(filters, SearchFields.TotalAmount, ("gte", Number(request.AmountMin)), ("lte", Number(request.AmountMax)));
 
         var query = new JsonObject { ["filter"] = filters };
         if (request.HasText)
@@ -55,17 +55,17 @@ public static class SearchQueryBuilder
             {
                 [TypeCounts] = new JsonObject
                 {
-                    ["terms"] = new JsonObject { ["field"] = "document.docTypeId", ["size"] = 1000 }
+                    ["terms"] = new JsonObject { ["field"] = SearchFields.DocTypeId, ["size"] = 1000 }
                 }
             },
             // The document ID breaks ties, so a document never appears on two pages.
             ["sort"] = new JsonArray(
-                Descending(request.HasText ? "_score" : "document.modifiedOn"),
-                Descending("document.documentId"))
+                Descending(request.HasText ? "_score" : SearchFields.ModifiedOn),
+                Descending(SearchFields.DocumentId))
         };
 
         if (request.DocTypeIds is not null)
-            body["post_filter"] = Terms("document.docTypeId", request.DocTypeIds);
+            body["post_filter"] = Terms(SearchFields.DocTypeId, request.DocTypeIds);
 
         return body;
     }
@@ -96,7 +96,7 @@ public static class SearchQueryBuilder
             ["bool"] = new JsonObject
             {
                 ["filter"] = new JsonArray(
-                    new JsonObject { ["term"] = new JsonObject { ["document.docTypeId"] = a.DocTypeId } },
+                    new JsonObject { ["term"] = new JsonObject { [SearchFields.DocTypeId] = a.DocTypeId } },
                     a.Filter.DeepClone())
             }
         }).ToArray();
