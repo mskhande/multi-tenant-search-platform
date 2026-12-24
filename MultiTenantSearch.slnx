@@ -13,4 +13,10 @@
       <Build Project="false" />
     </Project>
   </Folder>
+  <Folder Name="/load-tests/">
+    <File Path="load-tests/get-data.sql" />
+    <File Path="load-tests/run.ps1" />
+    <File Path="load-tests/search.js" />
+    <File Path="load-tests/results/2026-12-24-baseline.md" />
+  </Folder>
 </Solution>

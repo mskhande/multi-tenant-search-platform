@@ -259,7 +259,8 @@ Client → .NET Web API ──(writes)──> Tenant DB (one per tenant)
 - Commit after every small working step. Message format: `feat:`, `fix:`, `test:`, `docs:`.
 - Dummy credentials only (in `.env`, gitignored; `.env.example` committed). Never commit secrets.
   `appsettings.json` holds placeholders; environment variables override.
-- No employer code, schemas, data or client names — all original.
+- No employer code, schemas, data or client names — all original. No personal details. Checked before every commit
+  (code, comments, docs, pictures, file names, commit messages).
 - Workflow: discuss and decide first → AI writes only when asked → owner reviews → run → commit.
 - Public files (this file, ADRs, README) never name past employers or clients; experience is
   described generically ("prior production experience").
@@ -341,8 +342,7 @@ Client → .NET Web API ──(writes)──> Tenant DB (one per tenant)
 12. ✅ Rule engine 2 (Dec 23): rule picker + ES compiler + `rules` / `access` commands; 12 checks exact (11 Acme users + Globex twin)
 13–14. ✅ Search API + global search + document-open check + dev login + `.http` demo (Dec 23)
 15. ✅ Leak test suite (Dec 24): 48 of 48 on Acme 1M + Globex → Phase 1 built
-→ NEXT: code review (rules, API, loader); k6 baseline (Redis + procedures in place,
-before CDC); then CDC. Redis for tenant data and access procedures: done Dec 24. Open from 13–14: sorting options, Scalar page, Postman, query catalogue, linked documents.
+→ NEXT: code review (rules, API, loader); k6 baseline: done Dec 24; then CDC. Redis for tenant data and access procedures: done Dec 24. Open from 13–14: sorting options, Scalar page, Postman, query catalogue, linked documents.
 Credential encryption + ops tool → February (decided Dec 12).
 Protect sessions 10–15 (the core proof). If slipping further, trim generator realism first.
 Parked: stemming ("laptop" does not find "Laptops") + query catalogue as the first step of the search API design (sessions 13–14).
@@ -379,7 +379,8 @@ consistency checker, MongoDB audit log.
 - [ ] Zero-downtime reindex via alias swap (Feb)
 - [ ] Index consistency checker (Feb)
 - [ ] MongoDB audit log (Feb)
-- [ ] k6 load tests: p95 latency, throughput (1M docs, with access filters)
+- [x] k6 baseline (Dec 24, before CDC): p95 62-64 ms mixed users, 88 ms admins (`load-tests/results`)
+- [ ] k6 again after CDC + per-user cache; find the rare slow requests (1.9 s); times per document type
 
 ### Phase 3 — Prove the security (February onwards)
 **Status: PROPOSED (Dec 15). Final decisions after Phase 2** (depends on Redis invalidation and the
@@ -433,7 +434,7 @@ options in the search API (sortable fields, default sort, relevance vs date; wit
 | Bulk load SQL → ES | Acme 1,000,191 docs in 3 min 57 s, 2.2 GB; Globex 10,000 in 5.6 s |
 | Category IDs per document | 8.5 (ancestors) vs 523 (descendants): 62× fewer, 1M docs |
 | ES sync lag (p95) | |
-| Search latency (p95) | |
+| Search latency (p95) | 62-64 ms mixed users, 88 ms admins (Dec 24, one laptop, 20 at the same time) |
 | Throughput (req/s) | |
 | Reindex time (full, per tenant) | |
 | Leak tests passing | 49 of 49 (Dec 24, Acme 1M + Globex 10k) |
@@ -442,6 +443,7 @@ options in the search API (sortable fields, default sort, relevance vs date; wit
 ## 9. Session Log (newest first)
 | Date | What was done | Next step | Open issues |
 |---|---|---|---|
+| 2026-12-24 | k6 baseline before CDC (`load-tests/`, k6 in Docker, own script to pick users from SQL). Decisions: two separate runs, 50 mixed users as the main number and the two admins as the worst case; planted users left out (too few documents); mix list 35 / word 35 / word + filters 15 / code 5 / open 10. Result: mixed users p95 62-64 ms, admins p95 88 ms, no failures; first cold run p95 107 ms. Most of the time is the part shared by all actions (token, SQL, Redis, network), not the search itself. | Code review, then CDC | Rare slow requests (42 s cold, 1.9 s warm), cause unknown |
 | 2026-12-24 | Redis level 1 + access procedures (Phase 2 work moved forward). Found in review: rules lived 60 min in the API's memory, so a stricter rule could go unnoticed for an hour. Decisions: Redis now, 1 min TTL until CDC, then 60; plain SQL rows stored, parsed on every read; Redis down = read SQL; type names and boosts too; user stays fresh until CDC. Database calls per request 4 → 2 (`UserLogin_GetRoute`, `User_GetAccess`; `AccessRule_GetConfig` on a cache miss); one-line lookups stay inline. Bug found by the new leak test: `localhost` tries IPv6 first on Windows and missed the 0.5 s limit, so Redis was never used (SQL fallback kept results right); now 127.0.0.1. 107 tests + 49 leak tests pass. | k6 baseline, then CDC | Code review still open |
 | 2026-12-24 | Sessions 13–15: search API + leak tests. Decisions: one combined access filter, each rule tied to its document type; chosen types in `post_filter` so other counts stay; all words must match; unknown field or empty list = 400; missing document = same 403 as a hidden one; ES incomplete = 503; inline SQL with Dapper for now. Built: `src/Api`, `SearchQueryBuilder`, `CallerAccess`, `tests/Api.Tests` (97 tests without servers), `tests/SecurityTests` (48 leak tests, exact IDs, admins against SQL totals; not built with the solution because they need Docker). First run 47 of 48: a test assumed one hit for PO-2026-900001, but an allowed invoice with the same number and sub-type "Non-PO" also matches; test corrected, no leak. Final: 48 of 48. | Code review; access queries to stored procedures; Phase 2 (CDC) | Sorting options; stemming; query catalogue; linked documents; Scalar + Postman |
 | 2026-12-23 | Sessions 11 + 12: rule engine. Decisions: `&` and `\|` mixed only with brackets; missing grant = explicit `match_none` for that part, OR always with `minimum_should_match: 1`, access clause always in `bool.filter`; `!=` plain (missing field shown, rule fields kept indexed by the rule configuration team; "exists" parked); non-default rule needs AnyOf, default rule has no conditions; unknown word, word of another type, field not in the mapping = errors; rules checked on what is in the DB (rule check before release + at load), any error blocks that document type for the tenant (global search: "temporarily unavailable", no count); NoneOf falls through to the next rule; grant ancestors from the in-memory tree parents (unknown grant node = that grant ignored); FixedValue list only with `==` / `!=`; compiler returns a JSON object; tenant-level rules cache only in Phase 1, users read fresh (2 tenant queries + TenantConfig login check). Built: `Core/Rules` (parser, validator, picker, compiler), `AccessReader` + `AccessService`, `SearchLoader rules` / `access`, `tests/Core.Tests` (54 tests, first unit tests in the repo). Rule check OK for Acme and Globex. Proof: branch buyer 55 POs + 6 invoices, mixed-level 68, Mumbai 14 contracts, missing-grant 4, restricted 6, semi 17, no-activity 3, area admin 147, multi-activity 55, PO-only 55 + 2 invoices, inactive and Globex twin denied: all equal to test-data.md. | Sessions 13–14: search API + global search + document-open check + dev login | Admin counts (#1, #14) and ID comparison in the leak tests (s15) |

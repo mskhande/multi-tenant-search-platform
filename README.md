@@ -51,7 +51,13 @@ Search for business documents across many client companies (tenants), where ever
 | Elasticsearch bulk load (`Tenant_Acme`) | 1,000,191 documents in 3 min 57 s, 2.2 GB, all counts equal to SQL |
 | Category IDs stored per document | 8.5 (ancestors) vs 523 (descendants, the rejected design) |
 | Leak tests on 1 million documents | 49 of 49 pass: exact document IDs for 10 planted users, both admins equal to SQL totals, inactive users and the other tenant denied, damaged cache copies ignored |
-| Search latency, sync lag | Not measured yet (Phase 2) |
+| Search latency, 50 mixed users (20 at the same time) | 95% within 62-64 ms, median 31-32 ms |
+| Search latency, admins who may see all 1M documents | 95% within 88 ms, median 42 ms |
+| Sync lag | Not measured yet (Phase 2) |
+
+Latency was measured with k6 on **one laptop** that also ran SQL Server, Elasticsearch, Redis and the API, with access
+filters and per-type counts on every search, after a warm-up. The first, cold run was slower, and rare slow requests
+(up to 1.9 s) are still open: [all runs](load-tests/results/2026-12-24-baseline.md).
 
 ## Roadmap
 
@@ -68,7 +74,7 @@ Search for business documents across many client companies (tenants), where ever
 - Change-data capture: SQL Server CDC → Debezium → Redpanda → .NET indexer, using `ROWVERSION` as the Elasticsearch version
 - Measured sync lag (target p95 < 1 s)
 - Redis: rules cache built (1 minute); next: per-user access filters, both cleared by the same change events
-- k6 load tests on 1M documents (target: p95 < 50 ms with access filters on)
+- k6 load tests on 1M documents: baseline done (p95 62-64 ms); target p95 < 50 ms with access filters on, repeated after live sync
 - Later: MongoDB audit log, zero-downtime reindex via alias swap, index consistency checker
 
 **Phase 3: UI and agent (from February 2027)**
@@ -125,6 +131,8 @@ Requirements: Docker Desktop, .NET 10 SDK, and a SQL client (VS Code with the "S
    Log in as a planted user (no password, Development only), search, and open a visible and a hidden document.
 8. Unit and API tests (no servers needed): `dotnet test MultiTenantSearch.slnx`
 9. Leak tests (need both tenants loaded, see steps 3-5): `dotnet test tests/SecurityTests`
+10. Load test (k6 runs in Docker): start the API with `dotnet run -c Release --project src/Api`, then in a second terminal
+   `powershell -ExecutionPolicy Bypass -File load-tests\run.ps1` (add `-Users heavy` for the admins)
 
 All credentials in this repository are local dummies. Never commit a real `.env`.
 
@@ -148,6 +156,7 @@ src/SearchLoader/     Bulk load from SQL into Elasticsearch, rule check, access 
 tests/Core.Tests/     Unit tests (xUnit)
 tests/Api.Tests/      API tests with SQL and Elasticsearch replaced
 tests/SecurityTests/  Leak tests on the real servers
+load-tests/           k6 load test + results
 ```
 
 ## Tech stack
